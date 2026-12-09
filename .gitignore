@@ -1,0 +1,13 @@
+# 비밀값
+.env
+
+# 사용자 강의자료와 색인 결과
+data/
+.index/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/

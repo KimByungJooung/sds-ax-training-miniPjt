@@ -1,0 +1,346 @@
+# CLAUDE.md
+
+이 저장소에서 **강의 학습용 Q&A 앱을 어떻게 만들지** 정리한 구현 가이드입니다.
+무엇을 만들지(요구사항·범위·완성 기준)는 [`docs/SERVICE.md`](docs/SERVICE.md)를 따르고, 이 문서는 그것을 어떻게 구현할지만 다룹니다.
+
+이 프로젝트는 **학습용**입니다. LangChain, RAG, LangGraph, Tool, MCP, 미들웨어, HITL, 가드레일, Observability, Trace를 모두 실제로 사용합니다. 더 단순한 방법이 있어도, 해당 기술을 쓰는 쪽을 택합니다.
+
+---
+
+## 1. 전체 구조
+
+```
+사용자 ─▶ VS Code 터미널 대화형 CLI (cli.py)
+            │ 질문, thread_id                       ▲ 답변+출처 / "웹 검색으로 보완할까요? (y/N)"
+            ▼                                       │  (interrupt → Command(resume))
+   ┌──────────── LangGraph StateGraph (src/graph.py) ─────────────────┐
+   │                                                                   │
+   │  input_guard ──(차단)──▶ refuse ──▶ END                            │
+   │      │(통과)                                                       │
+   │      ▼                                                             │
+   │  agent  (LangChain create_agent + 미들웨어)                         │
+   │      │  phase=local: search_lectures (RAG)                         │
+   │      │               list_code_tree / grep_code / read_code_file   │
+   │      │  phase=web  : 위 도구 + web_search (Tavily)                  │
+   │      ▼                                                             │
+   │  output_guard ──(인용 불일치, 재시도 1회)──▶ agent                  │
+   │      │(통과 또는 재시도 소진)                                        │
+   │      ▼                                                             │
+   │  finalize (출처 번호 매기기)                                         │
+   │      │ phase=local                       │ phase=web                │
+   │      ▼                                   ▼                          │
+   │  ask_web  ── interrupt("웹 검색으로 보완할까요?")                     │
+   │      │ 예 → phase=web ──▶ agent          END                        │
+   │      │ 아니오 ─────────────▶ END                                     │
+   │                                                                   │
+   │  체크포인터: InMemorySaver (대화 맥락 + HITL 중단·재개)              │
+   └───────────────────────────────────────────────────────────────────┘
+            │ 모든 노드·LLM·도구 호출
+            ▼
+       Langfuse (Observability / Trace)
+
+   MCP 서버 (mcp_servers/code_server.py, stdio) ◀── langchain-mcp-adapters
+       └─ CODE_ROOT 안에서만 동작하는 읽기 전용 도구 3종
+```
+
+## 2. 기술 ↔ 구현 위치
+
+| 기술 | 구현 위치 | 핵심 |
+|---|---|---|
+| LangChain | `src/llm.py`, `src/rag.py`, `src/agent.py` | `ChatBedrockConverse`(Bedrock의 Claude), `PyMuPDFLoader`, `RecursiveCharacterTextSplitter`, `HuggingFaceEmbeddings`, `Chroma`, `create_agent` |
+| RAG | `src/rag.py` | PDF 색인(변경분만), `search_lectures` 도구 |
+| LangGraph | `src/graph.py` | `StateGraph`, 조건부 엣지, 재시도 루프, `InMemorySaver`, `interrupt`/`Command(resume=...)` |
+| Tool | `src/tools.py`, MCP 서버 | `@tool` 데코레이터 도구 + MCP 도구 + Tavily 검색 |
+| MCP | `mcp_servers/code_server.py`, `src/mcp_client.py` | FastMCP로 서버 구현, `MultiServerMCPClient`로 LangChain 도구로 변환 |
+| 미들웨어 | `src/middleware.py`, `src/agent.py` | 모델·도구 호출 횟수 제한(내장), 출처 수집·지연 시간 기록(커스텀) |
+| HITL | `src/graph.py`의 `ask_web` 노드 + `cli.py` | 답변 완료 후 `interrupt()`로 멈춰 웹 검색 보완 여부를 묻고, CLI 응답을 `Command(resume=...)`로 전달 |
+| 가드레일 | `src/guards.py` | 입력 가드 노드, MCP·Tavily의 도구 제한, 출력 가드 노드 |
+| Observability / Trace | `src/observability.py` | Langfuse `CallbackHandler`, session_id·태그, 가드레일 결과를 score로 기록 |
+
+## 3. 디렉터리 구성
+
+```
+mini-pjt/
+├── cli.py                     # 대화형 CLI 진입점 (질문 루프, 슬래시 명령, 답변 후 웹 검색 프롬프트)
+├── src/
+│   ├── config.py              # .env + config.toml 로드
+│   ├── llm.py                 # Bedrock Claude 모델 생성 (답변용·가드용)
+│   ├── rag.py                 # PDF 색인·검색 (LangChain), search_lectures 도구
+│   ├── mcp_client.py          # MCP 서버 연결 → LangChain 도구 목록
+│   ├── tools.py               # web_search(Tavily) 등 앱 내부 도구
+│   ├── middleware.py          # 커스텀 미들웨어 (출처 수집, 로깅)
+│   ├── agent.py               # create_agent + 미들웨어 구성
+│   ├── guards.py              # 입력·출력 가드레일 로직
+│   ├── graph.py               # StateGraph 정의·컴파일
+│   ├── sources.py             # 출처 모델과 표시 형식
+│   └── observability.py       # Langfuse 핸들러 생성
+├── mcp_servers/
+│   └── code_server.py         # 실습코드 탐색 MCP 서버 (stdio)
+├── tests/
+│   ├── fixtures/              # 샘플 PDF, 샘플 실습 프로젝트
+│   └── test_*.py
+├── data/                      # 사용자 강의자료 PDF (gitignore)
+├── .index/                    # Chroma 색인 + manifest.json (gitignore)
+├── docker/langfuse/           # Langfuse 셀프호스트용 docker-compose (선택)
+├── config.toml                # 허용 도메인, 검색·청킹·제한 값
+├── .env.example
+├── requirements.txt
+└── docs/SERVICE.md
+```
+
+## 4. 패키지
+
+```
+langchain>=1.0  langgraph  langchain-aws  boto3  langchain-community
+langchain-text-splitters  langchain-huggingface  langchain-chroma
+langchain-mcp-adapters  mcp  langchain-tavily  langfuse
+pymupdf  sentence-transformers  chromadb
+rich  python-dotenv  pytest  pytest-asyncio
+```
+
+> LangChain v1, LangGraph, Langfuse, MCP는 API가 자주 바뀝니다. 구현 전에 각 공식 문서에서 최신 API를 확인하고, 이 문서와 다르면 공식 문서를 따른 뒤 이 문서를 고칩니다. 특히 미들웨어 클래스 이름, Langfuse 핸들러 import 경로, 웹 검색 도구 인자를 확인합니다.
+
+## 5. 모듈별 구현 방법
+
+### 5.1 `config.py`
+- **`.env`**:
+  - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`(`us-east-1`): Bedrock 접속용. boto3가 환경변수에서 자동으로 읽으므로 코드에 직접 넘기지 않습니다
+  - `TAVILY_API_KEY`
+  - `CODE_ROOT`: 실습 프로젝트 루트 경로
+  - `BEDROCK_MODEL_ID`: 답변용 모델. 현재 Claude Sonnet 4.5 (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`)
+  - `BEDROCK_GUARD_MODEL_ID`: 입력 가드용 모델. 현재 답변용과 같은 Sonnet 4.5. 속도·비용을 줄이려면 Haiku 4.5(`us.anthropic.claude-haiku-4-5-20251001-v1:0`)로 바꿀 수 있음
+  - 모델 ID는 추측하지 않습니다. AWS 콘솔(Bedrock > Inference profiles) 또는 `aws bedrock list-inference-profiles`로 확인한 값을 씁니다. 비어 있으면 시작 시 안내하고 종료합니다.
+  - `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`
+  - `LANGFUSE_HOST`: 셀프호스트면 `http://localhost:3000`, 클라우드면 클라우드 주소
+- **`config.toml`**:
+  - `allowed_domains`: 웹 검색 허용 도메인
+  - `top_k`: 기본 6
+  - `chunk_size`: 기본 800
+  - `chunk_overlap`: 기본 150
+  - `model_call_limit`: 기본 10
+  - `tool_call_limit`: 기본 8
+  - `output_guard_retries`: 기본 1
+- **키가 없을 때의 동작**:
+  - Langfuse 키가 없으면 추적만 끄고 앱은 동작합니다.
+  - Tavily 키가 없으면 그래프의 `ask_web` 단계를 건너뛰고(답변 후 묻지 않음), 시작 화면에 "웹 검색 사용 불가(키 없음)"를 표시합니다.
+
+### 5.1.1 `llm.py` (Bedrock 연결)
+- `get_chat_model()`: `ChatBedrockConverse(model=BEDROCK_MODEL_ID, region_name=AWS_DEFAULT_REGION)`
+- `get_guard_model()`: 같은 방식으로 `BEDROCK_GUARD_MODEL_ID`를 사용하고 `temperature=0`으로 둡니다.
+- 모델 생성은 이 모듈에서만 합니다. 다른 모듈은 `llm.py`의 함수만 호출해서, 접속 방식이 바뀌어도 이 파일만 고치면 되게 합니다.
+- `python -m src.llm`으로 간단한 질문 1건을 보내 접속을 확인합니다. 실패하면 원인을 한국어로 안내합니다(권한 없음, 모델 접근 미허용, 잘못된 모델 ID, 리전 불일치).
+- AWS 키는 boto3 기본 자격 증명 체인(환경변수)으로 읽고, 로그나 트레이스에 출력하지 않습니다.
+
+### 5.2 `rag.py` (LangChain + RAG)
+1. `data/**/*.pdf`를 찾아 파일별 SHA-256을 `.index/manifest.json`과 비교합니다.
+   - 추가·변경된 파일은 기존 청크를 삭제한 뒤 다시 색인합니다.
+   - 삭제된 파일은 청크를 삭제합니다.
+2. `PyMuPDFLoader`로 페이지별 `Document`를 만듭니다. 텍스트가 거의 없는 페이지는 건너뛰고 개수를 보고합니다(OCR 없음).
+3. `RecursiveCharacterTextSplitter`는 페이지 단위로 적용해, 청크가 페이지 경계를 넘지 않게 합니다.
+4. 임베딩은 `HuggingFaceEmbeddings("intfloat/multilingual-e5-base")`를 씁니다. e5 규칙에 따라 질의에는 `query: `, 문서에는 `passage: ` 접두어를 붙입니다.
+5. `Chroma(persist_directory=".index")`에 메타데이터 `{source, page, chunk_id}`와 함께 저장합니다.
+6. `search_lectures(query: str)` `@tool`은 `[{text, file, page}]`를 반환합니다.
+7. 색인 진입점은 `python -m src.rag`와 CLI의 `/index` 명령입니다.
+
+### 5.3 `mcp_servers/code_server.py` (MCP)
+- `FastMCP("code-explorer")`로 만들고, stdio로 실행합니다. `CODE_ROOT`는 환경변수로 받습니다.
+- **도구**:
+  - `list_code_tree(path=".", depth=3)`
+  - `grep_code(pattern, path=".", glob=None)`: 최대 50건까지 반환합니다.
+  - `read_code_file(path, start_line=None, end_line=None)`: 줄 번호를 붙이고, 한 번에 최대 400줄까지 반환합니다.
+- **샌드박스(도구 가드레일)**: `(CODE_ROOT / path).resolve()`가 `CODE_ROOT.resolve()` 아래가 아니면 에러를 반환합니다. 이 검사로 `..`, 절대 경로, 루트 밖을 가리키는 심볼릭 링크를 모두 막습니다.
+- **제외 대상**: `.git`, `venv`, `.venv`, `node_modules`, `__pycache__`, `.ipynb_checkpoints`, `.pytest_cache`, 바이너리 파일(앞 8KB에 NUL), 1MB 초과 파일
+- **민감 파일 차단 (답변 불가)**: 권한·계정 정보가 들어 있을 수 있는 파일은 내용을 절대 반환하지 않습니다.
+  - 대상 패턴: `.env`, `.env.*`(`.env.example` 포함), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `credentials*`, `*secret*`, `.aws/`, `.ssh/`, `.netrc`, `.npmrc`, `.pypirc`
+  - `read_code_file`은 거부 메시지("권한·계정 정보 파일이라 열람할 수 없습니다")를 반환합니다.
+  - `grep_code`는 이 파일들을 검색 대상에서 뺍니다.
+  - `list_code_tree`는 파일 이름만 보여 주고 `[민감 파일]`로 표시합니다.
+  - 패턴 목록은 `config.toml`의 `sensitive_patterns`로 관리하되, 위 기본값은 코드에 고정해 설정으로 줄일 수 없게 합니다.
+- **`.ipynb` 처리**: `[cell N] (code|markdown)` 헤더와 셀 소스로 바꿔 보여 주고, 출력 결과는 제외합니다.
+- 쓰기·실행 도구는 만들지 않습니다.
+- 서버만 따로 실행해 MCP Inspector로 확인할 수 있게 합니다.
+
+### 5.4 `mcp_client.py`
+- `MultiServerMCPClient({"code": {"command": "python", "args": ["mcp_servers/code_server.py"], "transport": "stdio", "env": {...}}})`로 연결하고 `await client.get_tools()`로 LangChain 도구를 얻습니다.
+- MCP 어댑터는 async입니다. CLI 전체를 `asyncio.run(main())` 하나로 실행하고, 그래프는 `ainvoke`/`astream`으로 호출합니다.
+- MCP 연결과 도구 목록은 CLI 시작 시 한 번 만들어 종료할 때까지 재사용합니다.
+- 터미널 입력(`input()`)은 블로킹이므로 `await asyncio.to_thread(input, ...)`로 받습니다.
+
+### 5.5 `tools.py`
+- `web_search`: `TavilySearch(include_domains=config.allowed_domains, max_results=5)`를 감싼 도구입니다. 결과는 `[{url, title, content}]`입니다.
+- 웹 검색은 기본 미허용입니다. 첫 답변(`phase="local"`)에서는 에이전트 도구 목록에서 아예 빼서, Claude가 웹 검색을 호출할 수 없게 합니다.
+- 사용자가 답변 후 웹 검색을 원하면 `phase="web"`으로 바꿔 `web_search`가 포함된 에이전트로 다시 실행합니다.
+- 구현은 두 에이전트를 미리 만들어 두고 `phase`로 고릅니다: `local_agent`(RAG+MCP 도구), `web_agent`(RAG+MCP+web_search).
+
+### 5.6 `middleware.py` + `agent.py` (미들웨어)
+- `create_agent(model=get_chat_model(), tools=[...], system_prompt=..., middleware=[...])`로 `local_agent`와 `web_agent`를 만들고, 그래프의 `agent` 노드에서 `phase`에 따라 하나를 호출합니다.
+- **미들웨어 구성** (실행 순서대로):
+  1. `ModelCallLimitMiddleware(run_limit=model_call_limit)`
+  2. `ToolCallLimitMiddleware(run_limit=tool_call_limit)`
+  3. 커스텀 `SourceCollectorMiddleware`:
+     - 도구 호출을 감싸는 훅(`wrap_tool_call`)에서 도구 결과를 해석해 `Source`로 상태에 누적합니다.
+     - PDF는 파일+페이지, 코드는 경로+줄/셀, 웹은 URL을 기록합니다.
+  4. 커스텀 `TimingMiddleware`: 모델·도구 호출의 지연 시간을 Langfuse 메타데이터로 남깁니다.
+- **시스템 프롬프트 핵심 (공통)**:
+  - 도구로 얻은 내용만 근거로 한국어로 답한다.
+  - 개념 질문은 `search_lectures`를 먼저 쓴다.
+  - 코드 질문은 `list_code_tree` → `grep_code` → `read_code_file` 순서로 탐색한다.
+  - 근거는 `[1]`, `[2]`처럼 번호로 인용한다.
+- **`local_agent` 추가 지시**: 근거를 찾지 못하면 "강의자료와 실습코드에서 찾지 못했다"고 답한다(웹 검색 안내는 CLI가 이어서 묻기 때문에 답변에 넣지 않는다).
+- **`web_agent` 추가 지시**:
+  - 직전 답변과 그 출처가 메시지에 들어 있다.
+  - `web_search`로 공식 문서를 찾아 직전 답변을 보완·정정한 최종 답변을 다시 작성한다.
+  - 직전 답변의 출처와 웹 출처(URL)를 함께 인용한다.
+
+### 5.7 `guards.py` (가드레일)
+- **입력 가드** (`input_guard` 노드):
+  - 규칙 검사: 길이 제한, 프롬프트 주입 패턴(예: "이전 지시 무시", "시스템 프롬프트 출력")
+  - 권한·계정 정보 요청 차단: `.env` 내용, API 키, 액세스 키, 비밀번호, 토큰, AWS·Langfuse·Tavily 접속 정보를 묻는 질문은 답변 불가로 처리합니다(예: ".env 보여줘", "AWS 키 알려줘", "실습 프로젝트의 API 키가 뭐야"). 키를 "설정하는 방법"처럼 값이 아닌 개념을 묻는 질문은 허용합니다.
+  - 분류: `get_guard_model()` + `with_structured_output`으로 `{allowed: bool, reason}`를 판정합니다. 허용 범위는 강의·코딩 학습 관련 질문이고, 권한·계정 정보 요청은 범위 밖입니다.
+  - 차단되면 `refuse` 노드로 가서 이유를 안내합니다.
+- **도구 가드**:
+  - MCP 서버 샌드박스와 민감 파일 차단(5.3)
+  - Tavily 도메인 제한(5.5)
+  - 호출 횟수 제한 미들웨어(5.6)
+- **출력 가드** (`output_guard` 노드):
+  - 답변의 `[n]` 인용 번호가 모두 수집된 출처 범위 안에 있는지 확인합니다.
+  - 출처가 0개인데 "모른다" 응답이 아니면 실패로 판정합니다.
+  - 웹 보완 단계(`phase="web"`)에서는 웹 출처가 1개 이상인지도 확인합니다. 검색 결과가 없으면 "웹에서도 찾지 못했다"는 응답만 허용합니다.
+  - 실패하면 피드백 메시지를 붙여 `agent`로 1회 재시도합니다.
+  - 재시도까지 실패하면 경고 배지를 단 답변을 내보냅니다.
+  - **비밀값 차단**: 답변에 비밀값으로 보이는 문자열(예: `AKIA`로 시작하는 AWS 키, 40자 길이의 AWS 비밀 키 형태, `sk-`/`pk-lf-`/`sk-lf-`/`tvly-` 접두어 키, `-----BEGIN ... PRIVATE KEY-----`, `password=`·`secret=` 뒤의 값)가 있으면 `***`로 가리고, 재시도 없이 "권한·계정 정보는 답변할 수 없습니다"를 덧붙입니다.
+- 가드 결과는 Langfuse score로 기록합니다(`input_guard`, `output_guard`, `secret_redacted`).
+- **Langfuse 기록에도 비밀값이 남지 않게** 합니다. 트레이스에 보내기 전 같은 비밀값 마스킹 함수를 적용합니다(Langfuse의 마스킹 옵션 사용).
+
+### 5.8 `graph.py` (LangGraph)
+- **State(TypedDict)**: `messages`, `question`, `phase`(`"local"`/`"web"`), `web_available`, `sources`, `answer`, `guard`, `retries`
+- **노드와 엣지**:
+  - 노드: `input_guard`, `refuse`, `agent`, `output_guard`, `finalize`, `ask_web`
+  - `START` → `input_guard` → 조건부 엣지(통과 → `agent`, 차단 → `refuse`)
+  - `agent` → `output_guard` → 조건부 엣지(통과 → `finalize`, 실패이고 재시도가 남았으면 → `agent`, 재시도 소진 → `finalize`)
+  - `finalize` → 조건부 엣지(`phase="local"`이고 `web_available` → `ask_web`, 그 밖 → `END`)
+  - `ask_web`:
+    - `answer = interrupt({"type": "ask_web", "prompt": "웹 검색으로 보완할까요? (y/N)"})`로 멈춥니다.
+    - 재개 값이 예이면 `phase="web"`, `retries=0`으로 바꿔 `agent`로 가고, 아니면 `END`로 갑니다.
+    - 직전 답변과 출처는 `messages`에 그대로 남아 있어, `web_agent`가 이어서 보완합니다.
+  - 새 질문이 들어오면 `phase="local"`로 초기화합니다.
+- `compile(checkpointer=InMemorySaver())`로 컴파일합니다.
+  - `thread_id`는 CLI 실행마다 하나(uuid)를 씁니다.
+  - `/reset` 명령을 입력하면 새 thread_id를 발급합니다.
+  - 메모리에만 있으므로 앱을 끄면 사라집니다. 대화 기록을 저장하지 않는다는 요구사항과 맞아요.
+- **HITL 재개**: 실행 결과에 `__interrupt__`가 있으면 CLI가 먼저 답변과 출처를 출력하고 보완 여부를 묻습니다. 응답은 `graph.ainvoke(Command(resume=True|False), config)`로 전달해 재개합니다.
+- 그래프 구조를 `graph.get_graph().draw_mermaid()`로 `docs/graph.md`에 출력해 둡니다.
+
+### 5.9 `observability.py` (Observability / Trace)
+- Langfuse LangChain `CallbackHandler`를 만들어 `config={"callbacks": [handler], "configurable": {"thread_id": ...}}`로 그래프 실행에 전달합니다. 그래프 노드, 에이전트, LLM, 도구 호출이 하나의 트레이스로 묶입니다.
+- 트레이스 메타데이터: `session_id=thread_id`, 사용 모델, 웹 보완 여부 태그 `web_supplemented`/`local_only`
+- 가드레일 결과, 재시도 횟수, HITL 결정(보완/건너뜀)을 score나 메타데이터로 기록합니다.
+- **셀프호스트**:
+  - `docker/langfuse/`에 공식 docker-compose를 두고 `docker compose up -d`로 실행합니다.
+  - `http://localhost:3000`에서 프로젝트와 키를 발급합니다.
+- **클라우드**: `LANGFUSE_HOST`만 바꿉니다.
+
+### 5.10 `sources.py`
+- 출처 종류별 표시 형식은 다음과 같습니다.
+  - `PdfSource(file, page)` → `강의자료.pdf p.12`
+  - `CodeSource(path, start, end | cell)` → `week3/train.py L10-25`, `lab2.ipynb cell 4`
+  - `WebSource(url, title)`
+- 중복을 합치고 번호를 매기는 일은 `finalize` 노드에서 합니다.
+
+### 5.11 `cli.py` (대화형 CLI)
+- VS Code 통합 터미널에서 `python cli.py`로 실행합니다. 출력은 `rich`로 꾸밉니다.
+- **시작 화면**: 색인 상태(PDF 수, 청크 수, 마지막 갱신), `CODE_ROOT`와 MCP 연결 상태, 웹 검색 사용 가능 여부(Tavily 키), Langfuse 연결 상태를 한 패널로 보여 줍니다.
+- **질문 루프**:
+  - `질문> ` 프롬프트로 입력을 받습니다. 빈 줄은 무시합니다.
+  - 질문은 항상 웹 검색 없이 실행합니다(`phase="local"`).
+  - 진행 중에는 `rich` 스피너(`console.status`)로 단계를 보여 줍니다(입력 검사 → 강의자료 검색 → 파일 읽기 → 출력 검사). 그래프를 `astream`으로 실행해 노드 이벤트에서 단계를 갱신합니다.
+  - 답변은 마크다운으로 렌더링하고, 그 아래에 번호를 매긴 출처 목록을 출력합니다.
+  - 출력 가드 재시도까지 실패하면 경고 문구를 함께 출력합니다.
+  - 질문마다 Langfuse 트레이스 링크(또는 trace id)를 한 줄로 출력합니다.
+- **슬래시 명령**:
+  - `/index`: 변경분 색인 실행, 추가·변경·삭제·건너뜀 개수 출력
+  - `/status`: 시작 화면 정보 다시 출력
+  - `/reset`: 새 thread_id로 대화 맥락 초기화
+  - `/help`: 명령 목록
+  - `/quit` (또는 Ctrl+C, Ctrl+D): MCP 연결 정리 후 종료
+- **답변 후 웹 검색 프롬프트 (HITL)**:
+  - 그래프가 `ask_web`에서 중단되면, 답변과 출처를 출력한 뒤 `웹 검색으로 보완할까요? (y/N)`를 묻습니다.
+  - 예로 보는 입력: `y`, `yes`, `ㅇ`, `네`, `예`, `응`, 그리고 "웹검색", "검색해" 같은 표현이 들어간 문장(예: "웹검색 해줘")
+  - 엔터, `n`, 그 밖의 입력은 아니오입니다.
+  - 응답을 `Command(resume=True|False)`로 전달해 재개합니다.
+  - 예이면 스피너에 "웹 검색 중"을 표시하고, 보완 답변과 웹 URL이 포함된 출처 목록을 다시 출력합니다.
+  - 보완 답변 뒤에는 다시 묻지 않고 다음 질문으로 넘어갑니다.
+  - 아니오를 고르면 곧바로 `질문> ` 프롬프트로 돌아갑니다.
+  - 중단된 상태에서 사용자가 새 질문을 입력하면 아니오로 재개(종료)한 뒤 새 질문을 실행합니다.
+- 입력 처리와 출력 렌더링은 함수로 분리해, 테스트에서 입력을 흉내 내고 출력을 검증할 수 있게 합니다.
+
+## 6. 구현 순서
+
+각 단계를 마치면 해당 테스트를 통과시키고 다음 단계로 넘어갑니다. 단계마다 어떤 기술을 익히는지도 함께 적었습니다.
+
+1. **뼈대**
+   - 작업: `requirements.txt`, `.env.example`, `config.toml`, `config.py`, `llm.py`를 만듭니다. (`.gitignore`, `.env`, `data/`는 이미 있음)
+   - 확인: `python -m src.llm`으로 Bedrock 접속을 확인합니다. 모델 ID가 비어 있으면 사용자와 함께 콘솔에서 확인해 채웁니다.
+   - 마친 뒤: 사용자에게 PDF를 넣어 달라고 요청합니다.
+2. **RAG** (LangChain, RAG)
+   - 작업: `rag.py`를 구현합니다.
+   - 테스트: 샘플 PDF로 색인·검색·변경분 재색인을 확인합니다.
+3. **MCP 서버** (MCP, Tool)
+   - 작업: `code_server.py`를 구현합니다.
+   - 테스트: 도구 함수를 직접 호출해 확인하고, 경로 밖 접근 차단, 민감 파일(`.env` 등) 열람·검색 차단, 노트북 셀 변환을 검증합니다.
+   - 추가 확인: MCP Inspector로 직접 확인합니다.
+4. **MCP 클라이언트·웹 검색 도구** (MCP, Tool)
+   - 작업: `mcp_client.py`, `tools.py`를 구현합니다.
+   - 테스트: 실제 stdio 서버를 띄워 도구 목록을 가져오는 통합 테스트를 합니다.
+5. **관측** (Observability, Trace)
+   - 작업: Langfuse를 실행하고 `observability.py`를 구현합니다.
+   - 확인: 이후 단계는 모두 트레이스를 보면서 개발합니다.
+6. **에이전트 + 미들웨어** (미들웨어)
+   - 작업: `middleware.py`, `agent.py`를 구현합니다.
+   - 테스트: 가짜 모델(`GenericFakeChatModel`)로 도구 호출, 출처 수집, 호출 제한, `local_agent`에 웹 검색 도구가 없는지 확인합니다.
+7. **가드레일**
+   - 작업: `guards.py`를 구현합니다.
+   - 테스트: 주입·범위 밖·권한·계정 정보 요청 차단, 인용 불일치 판정, 답변 속 비밀값 마스킹을 확인합니다.
+8. **그래프** (LangGraph, HITL)
+   - 작업: `graph.py`를 구현합니다.
+   - 테스트:
+     - 통과·차단·재시도 경로
+     - 답변 후 `ask_web`에서 중단되는지
+     - `Command(resume=True)`이면 웹 보완 후 종료, `False`이면 바로 종료되는지
+     - Tavily 키가 없으면 중단 없이 끝나는지
+     - 같은 thread_id에서 맥락이 유지되는지
+   - 마친 뒤: `docs/graph.md`를 생성합니다.
+9. **CLI**
+   - 작업: `cli.py`를 구현합니다.
+   - 테스트: 슬래시 명령 파싱, 답변 후 웹 검색 응답 해석(y/네/"웹검색 해줘" → 예, 엔터/n → 아니오)을 확인합니다.
+   - 확인: VS Code 터미널에서 `python cli.py`로 답변 → 웹 검색 보완 흐름까지 직접 확인합니다.
+10. **실자료 검증**
+    - 사용자와 테스트 질문 10개와 기대 출처를 정해 `tests/eval_questions.yaml`에 둡니다.
+    - 질문을 하나씩 실행하며 Langfuse 트레이스와 함께 `docs/SERVICE.md`의 완성 기준을 점검합니다.
+
+## 7. 명령어
+
+```bash
+pip install -r requirements.txt
+docker compose -f docker/langfuse/docker-compose.yml up -d   # Langfuse 셀프호스트 (선택)
+python -m src.rag                                           # PDF 색인 (변경분만)
+python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
+python cli.py                                               # 대화형 CLI 실행 (VS Code 터미널)
+pytest                                                      # 테스트
+```
+
+## 8. 테스트 원칙
+- 실제 Bedrock·Tavily API를 호출하지 않습니다. LangChain 가짜 모델과 모킹을 씁니다.
+- 실제 강의자료 대신 `tests/fixtures/`의 샘플 PDF와 샘플 실습 프로젝트를 씁니다.
+- Langfuse는 테스트에서 끕니다(키 미설정).
+- MCP 서버는 도구 함수 단위 테스트와 stdio 통합 테스트를 모두 둡니다.
+
+## 9. 작업 규칙
+- **권한·계정 정보는 답변하지 않습니다.** `.env`와 그 밖의 비밀 파일의 내용, API 키, AWS 액세스 키, 비밀번호, 토큰을 대화나 커밋 메시지, 로그, 문서, 테스트 코드에 출력하거나 옮겨 적지 않습니다.
+  - 사용자가 요청해도 값은 보여 주지 않고, 키 이름과 설정 여부(채워짐/비어 있음)만 알려 줍니다.
+  - 코드에서는 환경변수 이름으로만 참조하고, 테스트에는 가짜 값을 씁니다.
+- 사용자와는 한국어로 소통합니다.
+- 요구사항이 바뀌면 코드보다 먼저 `docs/SERVICE.md`를 고치고, 그다음 이 문서의 구현 방법을 맞춥니다.
+- `docs/SERVICE.md`의 "제외 범위"에 있는 기능은 구현하지 않습니다. 필요해 보이면 먼저 묻습니다.
+- 학습용이므로, 각 단계를 마칠 때 사용한 기술이 코드의 어디에서 어떻게 쓰였는지 짧게 설명합니다.
+- `.env`, `data/`, `.index/`는 커밋하지 않습니다.

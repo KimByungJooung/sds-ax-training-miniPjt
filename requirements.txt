@@ -1,0 +1,32 @@
+# LangChain / LangGraph
+langchain>=1.0
+langgraph
+langchain-aws
+langchain-community
+langchain-text-splitters
+langchain-huggingface
+langchain-chroma
+langchain-mcp-adapters
+langchain-tavily
+
+# LLM 접속 (Amazon Bedrock)
+boto3
+
+# RAG
+pymupdf
+sentence-transformers
+chromadb
+
+# MCP 서버
+mcp
+
+# Observability / Trace
+langfuse
+
+# CLI / 설정
+rich
+python-dotenv
+
+# 테스트
+pytest
+pytest-asyncio

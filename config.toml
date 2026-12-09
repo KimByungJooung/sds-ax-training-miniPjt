@@ -1,0 +1,32 @@
+# 사용자 수정용 설정 (비밀값은 .env에)
+
+[rag]
+embedding_model = "intfloat/multilingual-e5-base"
+top_k = 6
+chunk_size = 800
+chunk_overlap = 150
+
+[agent]
+model_call_limit = 10
+tool_call_limit = 8
+output_guard_retries = 1
+
+[web]
+# 웹 검색 허용 도메인 (공식 문서)
+allowed_domains = [
+  "python.langchain.com",
+  "docs.langchain.com",
+  "langchain-ai.github.io",
+  "docs.anthropic.com",
+  "docs.aws.amazon.com",
+  "docs.python.org",
+  "modelcontextprotocol.io",
+  "langfuse.com",
+  "docs.trychroma.com",
+  "sbert.net",
+  "pymupdf.readthedocs.io",
+]
+
+[code]
+# 기본 민감 파일 패턴(코드에 고정)에 추가할 패턴. 기본값을 줄일 수는 없음
+extra_sensitive_patterns = []
