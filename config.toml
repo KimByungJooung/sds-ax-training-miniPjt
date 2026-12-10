@@ -18,6 +18,12 @@ model_call_limit = 10
 tool_call_limit = 8
 output_guard_retries = 1
 
+[guard]
+# 인용 정확성 검사: 인용한 출처 본문이 문장을 뒷받침하는지 가드 모델로 판정 (질문당 모델 호출 1회 추가)
+citation_check = true
+citation_max_claims = 20       # 한 번에 검사할 인용 문장 수
+citation_excerpt_chars = 1500  # 출처마다 보관·전달할 본문 길이
+
 [web]
 # 웹 검색 허용 도메인 (공식 문서)
 allowed_domains = [

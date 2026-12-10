@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from src.agent import LOCAL_PROMPT, WEB_PROMPT, build_agents
 from src.config import load_settings
 from src.middleware import (
+    ordered_sources,
     citation_footer,
     extract_sources,
     parse_code_read,
@@ -19,6 +20,7 @@ from src.middleware import (
 )
 from src.sources import (
     CodeSource,
+    from_dict,
     PdfSource,
     WebSource,
     find_citations,
@@ -72,7 +74,8 @@ async def test_tool_call_collects_sources(settings):
     agents = build_agents(settings, local_tools=LOCAL_TOOLS, web_tool=None, model=model)
     result = await agents.local.ainvoke({"messages": [HumanMessage("RAG가 뭐야?")]})
 
-    assert result["sources"] == [to_dict(PdfSource("day1.pdf", 3)), to_dict(PdfSource("day2.pdf", 7))]
+    assert [from_dict(s) for s in result["sources"]] == [PdfSource("day1.pdf", 3), PdfSource("day2.pdf", 7)]
+    assert result["sources"][0]["excerpt"] == "RAG는 검색 증강 생성이다."  # 인용 검사용 본문
     tool_msg = next(m for m in result["messages"] if isinstance(m, ToolMessage))
     # 모델이 본 도구 결과에 인용 번호표가 붙어 있다
     assert "[1] day1.pdf p.3 · [2] day2.pdf p.7" in tool_msg.content
@@ -105,7 +108,9 @@ async def test_numbers_continue_across_calls_and_parallel(settings):
         numbers += [int(x) for x in __import__("re").findall(r"\[(\d+)\]", f)]
     assert sorted(numbers) == [1, 2, 3, 4]  # 겹치지 않고 이어진다
     assert len(result["sources"]) == 4
-    assert to_dict(CodeSource("utils.py", 1, 3)) == result["sources"][3]
+    # 위치가 같으면 같은 출처 (excerpt는 비교에서 빠짐), excerpt에는 읽은 줄이 들어 있다
+    assert from_dict(result["sources"][3]) == CodeSource("utils.py", 1, 3)
+    assert "def train" in result["sources"][3]["excerpt"]
     assert "[4] utils.py L1-3" in footers["c3"]
 
 
@@ -128,7 +133,8 @@ async def test_web_agent_collects_web_source(settings):
     )
     agents = build_agents(settings, local_tools=LOCAL_TOOLS, web_tool=web_search, model=model)
     result = await agents.web.ainvoke({"messages": [HumanMessage("q")]})
-    assert result["sources"] == [to_dict(WebSource("https://docs.python.org/3/", "Python docs"))]
+    assert [from_dict(s) for s in result["sources"]] == [WebSource("https://docs.python.org/3/", "Python docs")]
+    assert result["sources"][0]["excerpt"]  # 웹 결과 content
 
 
 # -- 타이밍 -------------------------------------------------------------------
@@ -239,3 +245,67 @@ def test_number_sources_collapses_adjacent_duplicates():
 def test_find_citations_skips_code():
     text = "근거 [1], [2, 3]\n```python\nx[0] = y[1]\n```\n끝 [7]"
     assert find_citations(text) == [1, 2, 3, 7]
+
+
+def test_excerpts_from_code_results_and_limit():
+    from src.middleware import parse_code_read, parse_grep
+
+    text = "a.py (L1-3 / 전체 3줄)\n1| x = 1\n2| y = 2\n3| z = 3"
+    assert parse_code_read(text)[0].excerpt == "1| x = 1\n2| y = 2\n3| z = 3"
+    assert parse_code_read(text, excerpt_chars=5)[0].excerpt == "1| x "
+    nb = "n.ipynb (L1-4 / 전체 4줄)\n1| [cell 1] (code)\n2| import os\n3| [cell 2] (markdown)\n4| # 제목"
+    cells = parse_code_read(nb)
+    assert [(c.cell, c.excerpt) for c in cells] == [(1, "1| [cell 1] (code)\n2| import os"), (2, "3| [cell 2] (markdown)\n4| # 제목")]
+    assert parse_grep("a.py:7: def train():")[0].excerpt == "a.py:7: def train():"
+
+
+async def test_parallel_calls_finishing_out_of_order_keep_footer_numbers(settings):
+    """실제 q08에서 발견한 버그의 재현.
+
+    한 응답에서 느린 검색과 빠른 코드 읽기를 동시에 부르면, 먼저 끝난 코드 읽기가 [1]을 받고
+    검색이 [2]~를 받는다. 그런데 상태에는 호출 순서(검색 먼저)로 쌓여, 목록 위치와 번호표가 어긋났다.
+    ordered_sources()로 정렬하면 i번째 출처가 번호표의 [i+1]과 같아야 한다.
+    """
+    import asyncio
+
+    from langchain_core.tools import tool
+
+    from src.middleware import ordered_sources
+    from src.sources import label
+
+    @tool(response_format="content_and_artifact")
+    async def search_lectures(query: str) -> tuple[str, list[dict]]:
+        """느린 강의자료 검색"""
+        await asyncio.sleep(0.2)
+        hits = [{"file": "slow.pdf", "page": 1, "excerpt": "a"}, {"file": "slow.pdf", "page": 2, "excerpt": "b"}]
+        return "### slow.pdf p.1\na\n\n### slow.pdf p.2\nb", hits
+
+    @tool
+    async def read_code_file(path: str) -> str:
+        """빠른 코드 읽기"""
+        return f"{path} (L1-1 / 전체 1줄)\n1| x = 1"
+
+    model = fake_model(
+        AIMessage(
+            "",
+            tool_calls=[call("search_lectures", {"query": "a"}, "s1"), call("read_code_file", {"path": "f.py"}, "r1")],
+        ),
+        AIMessage("답 [1]"),
+    )
+    agents = build_agents(settings, local_tools=[search_lectures, read_code_file], web_tool=None, model=model)
+    result = await agents.local.ainvoke({"messages": [HumanMessage("q")]})
+
+    footer_map = {}  # 번호 → 번호표에 적힌 이름
+    for m in result["messages"]:
+        if isinstance(m, ToolMessage) and "[인용 번호]" in str(m.content):
+            for n, name in __import__("re").findall(r"\[(\d+)\] ([^·\n']+?)(?= ·|'|$)", str(m.content).split("[인용 번호]")[1]):
+                footer_map[int(n)] = name.strip()
+    assert footer_map[1] == "f.py L1"  # 먼저 끝난 코드 읽기가 [1]
+    ordered = ordered_sources(result["sources"])
+    assert [label(s) for s in ordered] == [footer_map[i] for i in range(1, len(ordered) + 1)]
+
+
+def test_ordered_sources_keeps_seeded_sources_first():
+    seeded = [{"kind": "pdf", "file": "old.pdf", "page": 1}]  # 웹 단계에 넘겨받은 직전 출처 (n 없음)
+    new = [{"kind": "web", "url": "https://b", "title": "", "n": 3}, {"kind": "web", "url": "https://a", "title": "", "n": 2}]
+    assert [s.get("url", s.get("file")) for s in ordered_sources(seeded + new)] == ["old.pdf", "https://a", "https://b"]

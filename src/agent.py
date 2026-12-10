@@ -21,7 +21,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
 from src.config import Settings
-from src.middleware import SourceCollectorMiddleware, TimingMiddleware
+from src.middleware import SourceCollectorMiddleware, TimingMiddleware, ordered_sources
 
 NOT_FOUND = "강의자료와 실습코드에서 찾지 못했습니다."
 WEB_NOT_FOUND = "웹에서도 찾지 못했습니다."
@@ -60,7 +60,7 @@ def build_middleware(settings: Settings) -> list:
     return [
         ModelCallLimitMiddleware(run_limit=settings.model_call_limit, exit_behavior="end"),
         ToolCallLimitMiddleware(run_limit=settings.tool_call_limit, exit_behavior="continue"),
-        SourceCollectorMiddleware(),
+        SourceCollectorMiddleware(excerpt_chars=settings.citation_excerpt_chars),
         TimingMiddleware(),
     ]
 
@@ -145,7 +145,7 @@ async def _main(question: str) -> int:
         result = await agents.local.ainvoke(
             {"messages": [HumanMessage(question)]}, config={"callbacks": run.callbacks}
         )
-        answer, sources = number_sources(result["messages"][-1].text, result.get("sources", []))
+        answer, sources = number_sources(result["messages"][-1].text, ordered_sources(result.get("sources", [])))
         summary = timing_summary(result.get("timings", []))
         run.update(output=answer, metadata=summary)
     tracer.flush()

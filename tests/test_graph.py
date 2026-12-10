@@ -50,7 +50,9 @@ async def test_pass_without_web_ends(settings):
     assert interrupt_of(result) is None
     # 인용 번호를 다시 매김: [2] → [1], 인용된 출처만 남김
     assert result["answer"] == "RAG는 검색 증강 생성이다 [1]."
-    assert result["final_sources"] == [{"file": "day2.pdf", "page": 7, "kind": "pdf"}]
+    assert [{k: v for k, v in s.items() if k != "excerpt"} for s in result["final_sources"]] == [
+        {"file": "day2.pdf", "page": 7, "kind": "pdf"}
+    ]
     assert result["guard"]["input"]["allowed"] and result["guard"]["output_local"]["ok"]
     # 대화 기록: 질문 + 출처 목록이 붙은 답변
     assert [m.type for m in result["messages"]] == ["human", "ai"]
@@ -228,3 +230,108 @@ def test_write_mermaid(tmp_path):
     text = path.read_text(encoding="utf-8")
     for node in ["input_guard", "refuse", "agent", "output_guard", "finalize", "ask_web"]:
         assert node in text
+
+
+# -- 인용 정확성 검사 (가짜 검사기) ---------------------------------------------
+
+from src.guards import CitationVerdict, ClaimVerdict  # noqa: E402
+
+
+class FakeChecker:
+    """호출마다 정해 둔 판정을 차례로 돌려주는 가짜 인용 검사기. 받은 입력을 기록한다."""
+
+    def __init__(self, *supported_lists: list[bool], better: int | None = None):
+        self.results = list(supported_lists)
+        self.better = better
+        self.calls: list = []
+
+    async def ainvoke(self, messages, config=None):
+        self.calls.append(messages)
+        supported = self.results.pop(0)
+        return CitationVerdict(
+            claims=[
+                ClaimVerdict(index=i, supported=ok, better_citation=None if ok else self.better, reason="출처에 없음")
+                for i, ok in enumerate(supported, start=1)
+            ]
+        )
+
+
+def make_checked(settings, checker, *responses, web=False):
+    model = fake_model(*responses)
+    agents = build_agents(settings, local_tools=LOCAL_TOOLS, web_tool=web_search if web else None, model=model)
+    graph = build_graph(agents, classifier(), settings, citation_checker=checker)
+    return graph, {"configurable": {"thread_id": str(uuid.uuid4())}}, model
+
+
+async def test_citation_ok_passes(settings):
+    checker = FakeChecker([True])
+    graph, config, _ = make_checked(settings, checker, SEARCH, AIMessage("RAG는 검색 증강 생성이다 [1]."))
+    result = await graph.ainvoke(new_question("RAG?", web_available=False), config)
+    assert result["output_ok"] and result["retries"] == 0
+    cit = result["guard"]["output_local"]["citations"]
+    assert cit == {"ok": True, "checked": 1, "unsupported": [], "stage": "checked"}
+    # 검사기에는 인용한 출처 본문과 문장이 태그로 감싸져 전달된다
+    prompt = checker.calls[0][-1][1]
+    assert '<source n="1" label="day1.pdf p.3">' in prompt and "RAG는 검색 증강 생성이다." in prompt
+    assert "<claim i=\"1\"" in prompt
+
+
+async def test_citation_wrong_retries_then_passes(settings):
+    checker = FakeChecker([False], [True], better=2)
+    graph, config, model = make_checked(
+        settings,
+        checker,
+        SEARCH,
+        AIMessage("청크는 문서를 나눈 조각이다 [1]."),  # 번호를 잘못 붙임
+        AIMessage("청크는 문서를 나눈 조각이다 [2]."),  # 피드백 받고 고침
+    )
+    result = await graph.ainvoke(new_question("청크?", web_available=False), config)
+    assert result["retries"] == 1 and result["output_ok"] and not result["warning"]
+    feedback = model.seen[-1][-1].content
+    assert "[출력 검사 실패]" in feedback and "출처 내용과 맞지 않습니다" in feedback and "[2]이 맞는지" in feedback
+
+
+async def test_citation_still_wrong_warns(settings):
+    checker = FakeChecker([False], [False])
+    graph, config, _ = make_checked(settings, checker, SEARCH, AIMessage("틀린 말 [1]."), AIMessage("또 틀린 말 [1]."))
+    result = await graph.ainvoke(new_question("RAG?", web_available=False), config)
+    assert result["warning"] and not result["output_ok"]
+    assert not result["guard"]["output_local"]["citations"]["ok"]
+
+
+async def test_rule_failure_skips_checker(settings):
+    checker = FakeChecker([True])
+    graph, config, _ = make_checked(settings, checker, SEARCH, AIMessage("범위 밖 [9]"), AIMessage("고친 답 [1]."))
+    await graph.ainvoke(new_question("RAG?", web_available=False), config)
+    assert len(checker.calls) == 1  # 규칙 검사에서 실패한 첫 답변은 검사기를 부르지 않음
+
+
+async def test_citation_check_disabled(settings):
+    checker = FakeChecker()
+    s = dataclasses.replace(settings, citation_check=False)
+    graph, config, _ = make_checked(s, checker, SEARCH, AIMessage("RAG는 검색 증강 생성이다 [1]."))
+    result = await graph.ainvoke(new_question("RAG?", web_available=False), config)
+    assert result["output_ok"] and not checker.calls
+    assert "citations" not in result["guard"]["output_local"]
+
+
+async def test_citation_checked_in_web_phase_and_reported(settings):
+    checker = FakeChecker([True], [True, False])
+    graph, config, _ = make_checked(
+        settings,
+        checker,
+        SEARCH,
+        AIMessage("RAG는 검색 증강 생성이다 [1]."),
+        AIMessage("", tool_calls=[call("web_search", {"query": "RAG"}, "w1")]),
+        AIMessage("RAG는 검색 증강 생성이다 [1]. 파이썬 문서도 있다 [2]."),
+        AIMessage("RAG는 검색 증강 생성이다 [1]. 파이썬 문서도 있다 [2]."),
+        web=True,
+    )
+    await graph.ainvoke(new_question("RAG?", web_available=True), config)
+    checker.results.append([True, True])  # 재시도 판정
+    final = await graph.ainvoke(Command(resume=True), config)
+    assert final["output_ok"] and final["retries"] == 1
+    run = TraceRun()
+    report_to_trace(run, final, model_id="m")
+    assert run.scores["citation_faithful"] == 1 and run.scores["citation_unsupported"] == 0
+    assert run.scores["citation_faithful_web"] == 1  # 마지막(재시도) 판정 기준

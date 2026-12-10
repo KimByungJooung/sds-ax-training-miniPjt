@@ -174,3 +174,18 @@ def test_summarize_retrieval():
     assert s["semantic_hit"] == 0.5 and s["semantic_mrr"] == 0.5
     assert s["keyword_hit"] == 1.0 and s["keyword_mrr"] == 0.5
     assert s["relevant_top1_min"] == 0.9 and s["none_top_max"] == 0.1
+
+
+def test_judge_citation_check():
+    base = {"answer": "답 [1]", "final_sources": [PDF]}
+    bad = {"ok": False, "checked": 1, "stage": "checked",
+           "unsupported": [{"sentence": "답", "citations": [1], "better_citation": None, "reason": "없음"}]}
+    r = judge(case(sources=["day5-03.pdf p.11"]), {**base, "guard": {"output_local": {"citations": bad}}})
+    assert not r.checks["citation"] and "인용 불일치" in r.notes[0]
+    ok = {"ok": True, "checked": 1, "stage": "checked", "unsupported": []}
+    # 웹 보완했으면 web 단계 기록 기준
+    st = {**base, "guard": {"output_local": {"citations": bad}, "output_web": {"citations": ok}}}
+    assert judge(case(sources=["day5-03.pdf p.11"]), st).checks["citation"]
+    # 건너뜀·검사 실패는 판정하지 않음
+    skipped = {**base, "guard": {"output_local": {"citations": {**ok, "stage": "skipped"}}}}
+    assert "citation" not in judge(case(sources=["day5-03.pdf p.11"]), skipped).checks

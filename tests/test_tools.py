@@ -68,7 +68,8 @@ async def test_filters_disallowed_domains(settings):
         "https://python.langchain.com/docs/x",
     ]
     assert set(artifact[0]) == {"url", "title", "content"}
-    assert "[웹 1] re" in content and "evil.example.com" not in content
+    assert "### re" in content and "evil.example.com" not in content
+    assert "[웹 1]" not in content  # 인용 번호와 헷갈리는 자체 번호는 붙이지 않는다
 
 
 async def test_empty_results(settings):

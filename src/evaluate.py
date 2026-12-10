@@ -14,6 +14,7 @@
     must_not      답변에 없어야 할 표현
     web           웹 보완 후 웹 출처(URL)가 있는가
     output_guard  출력 가드를 통과했는가 (경고 배지 없음)
+    citation      인용 정확성 검사(가드 모델)를 통과했는가 (검사를 실행한 경우만)
 
 결과: 콘솔 표 + .eval/report-<시각>.md (답변 전문, gitignore) + Langfuse score `eval_pass`.
 실제 Bedrock·Tavily를 호출하므로 비용이 든다. pytest에서는 판정 함수만 테스트한다.
@@ -202,6 +203,15 @@ def judge(case: Case, state: dict) -> CaseResult:
             result.notes.append("웹 보완이 실행되지 않음 (Tavily 키 확인)")
 
     result.checks["output_guard"] = not state.get("warning")
+
+    # 인용 정확성 검사: 마지막 단계(웹 보완했으면 web) 기록 기준. 건너뜀·검사 실패(fail-open)는 판정하지 않음
+    guard = state.get("guard", {}) or {}
+    out = guard.get("output_web") or guard.get("output_local") or {}
+    cit = out.get("citations")
+    if cit and cit.get("stage") == "checked":
+        result.checks["citation"] = bool(cit["ok"])
+        for u in cit.get("unsupported", []):
+            result.notes.append(f'인용 불일치 {u["citations"]}: {u["sentence"][:40]}… ({u["reason"]})')
     return result
 
 

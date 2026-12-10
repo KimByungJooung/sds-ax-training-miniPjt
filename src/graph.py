@@ -33,8 +33,8 @@ from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 
 from src.config import PROJECT_ROOT, Settings
-from src.guards import WARNING_BADGE, check_input, check_output
-from src.middleware import timing_summary
+from src.guards import WARNING_BADGE, OutputGuardResult, check_citations, check_input, check_output
+from src.middleware import ordered_sources, timing_summary
 from src.sources import format_source_list, number_sources
 
 logger = logging.getLogger(__name__)
@@ -74,13 +74,20 @@ def _history(messages: list[AnyMessage]) -> list[AnyMessage]:
     return list(messages[-HISTORY_LIMIT:])
 
 
-def build_graph(agents: Any, classifier: Any, settings: Settings, checkpointer: Any = None):
+def build_graph(
+    agents: Any,
+    classifier: Any,
+    settings: Settings,
+    checkpointer: Any = None,
+    citation_checker: Any = None,
+):
     """그래프를 만들어 컴파일한다.
 
     Args:
         agents: src.agent.Agents (phase로 local/web 에이전트 선택)
         classifier: 입력 가드 분류기 (src.guards.make_classifier())
         checkpointer: 기본 InMemorySaver
+        citation_checker: 인용 정확성 검사기 (src.guards.make_citation_checker()). None이면 검사하지 않음
     """
     max_retries = settings.output_guard_retries
 
@@ -140,14 +147,24 @@ def build_graph(agents: Any, classifier: Any, settings: Settings, checkpointer: 
         answer = last.text if isinstance(last, AIMessage) else str(last.content)
         return {
             "agent_messages": result["messages"],
-            "sources": result.get("sources", []),
+            "sources": ordered_sources(result.get("sources", [])),  # i번째 = 인용 번호 [i+1]
             "answer": answer,
             "timings": [*state.get("timings", []), *result.get("timings", [])],
         }
 
-    def output_guard(state: QAState) -> dict:
+    async def output_guard(state: QAState) -> dict:
         phase = state.get("phase", "local")
-        result = check_output(state.get("answer", ""), state.get("sources", []), phase)
+        sources = state.get("sources", [])
+        # ①② 규칙 검사 (비밀값 마스킹, 인용 번호 범위 등)
+        result = check_output(state.get("answer", ""), sources, phase)
+        citations = None
+        # ③ 규칙 검사를 통과했고 비밀값 마스킹이 없었을 때만 가드 모델로 인용 정확성 검사
+        if result.ok and not result.secret_redacted and citation_checker is not None and settings.citation_check:
+            citations = await check_citations(
+                result.answer, sources, citation_checker, max_claims=settings.citation_max_claims
+            )
+            if not citations.ok:
+                result = OutputGuardResult(ok=False, answer=result.answer, problems=citations.problems)
         retries = state.get("retries", 0)
         record = {
             "ok": result.ok,
@@ -156,6 +173,8 @@ def build_graph(agents: Any, classifier: Any, settings: Settings, checkpointer: 
             "secret_redacted": result.secret_redacted,
             "retries": retries,
         }
+        if citations is not None:
+            record["citations"] = citations.record()
         update: dict = {"guard": {**state.get("guard", {}), f"output_{phase}": record}, "output_ok": result.ok}
         if result.ok:
             update["answer"] = result.answer  # 비밀값을 가린 답변
@@ -244,7 +263,8 @@ def report_to_trace(run: Any, state: dict, model_id: str = "") -> None:
     """질문 1건의 최종 상태를 Langfuse 트레이스에 기록한다 (score·태그·메타데이터).
 
     scores: input_guard(BOOLEAN), output_guard(BOOLEAN), output_guard_retries(NUMERIC),
-            secret_redacted(BOOLEAN), hitl_web(CATEGORICAL)
+            citation_faithful(BOOLEAN), citation_unsupported(NUMERIC) — 인용 검사를 실행한 경우만,
+            secret_redacted(BOOLEAN), hitl_web(CATEGORICAL). 웹 단계는 이름 뒤에 _web
     """
     guard = state.get("guard", {})
     info = guard.get("input", {})
@@ -263,6 +283,11 @@ def report_to_trace(run: Any, state: dict, model_id: str = "") -> None:
         suffix = "" if phase == "local" else "_web"
         run.score(f"output_guard{suffix}", bool(out["ok"]), comment="; ".join(out["problems"]) or None)
         run.score(f"output_guard_retries{suffix}", out["retries"])
+        cit = out.get("citations")
+        if cit and cit.get("stage") == "checked":  # 건너뜀·검사 실패(fail-open)는 기록하지 않음
+            reasons = "; ".join(u["reason"] for u in cit["unsupported"]) or None
+            run.score(f"citation_faithful{suffix}", bool(cit["ok"]), comment=reasons)
+            run.score(f"citation_unsupported{suffix}", len(cit["unsupported"]))
         redacted = redacted or out["secret_redacted"]
     run.score("secret_redacted", redacted)
 

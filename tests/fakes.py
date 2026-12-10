@@ -38,7 +38,10 @@ def call(name: str, args: dict, id: str) -> dict:
 @tool(response_format="content_and_artifact")
 def search_lectures(query: str) -> tuple[str, list[dict]]:
     """강의자료 검색"""
-    hits = [{"file": "day1.pdf", "page": 3, "score": 0.9}, {"file": "day2.pdf", "page": 7, "score": 0.8}]
+    hits = [
+        {"file": "day1.pdf", "page": 3, "score": 0.9, "excerpt": "RAG는 검색 증강 생성이다."},
+        {"file": "day2.pdf", "page": 7, "score": 0.8, "excerpt": "청크는 문서를 나눈 조각이다."},
+    ]
     return "[강의자료 1] day1.pdf p.3\nRAG는...\n\n---\n\n[강의자료 2] day2.pdf p.7\n청크는...", hits
 
 

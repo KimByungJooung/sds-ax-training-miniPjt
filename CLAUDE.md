@@ -190,7 +190,10 @@ rich  python-dotenv  pytest  pytest-asyncio
   3. 커스텀 `SourceCollectorMiddleware`:
      - 도구 호출을 감싸는 훅(`wrap_tool_call`)에서 도구 결과를 해석해 `Source`로 상태에 누적합니다.
      - PDF는 파일+페이지(`search_lectures` artifact), 코드는 경로+줄/셀(`read_code_file`·`grep_code` 결과 텍스트), 웹은 URL(`web_search` artifact)을 기록합니다.
+     - 인용 정확성 검사(5.7)용으로 출처마다 본문 일부 `excerpt`(PDF 청크 본문, 코드 결과 텍스트, 웹 `content`, 최대 `citation_excerpt_chars`자)를 함께 남깁니다.
      - 상태 `sources`(`operator.add` 리듀서)에 누적하고, 도구 결과 끝에 `[인용 번호] [3] a.pdf p.2 · ...` 번호표를 붙여 모델이 그 번호로 인용하게 합니다. 한 응답의 병렬 도구 호출끼리 번호가 겹치지 않게 예약합니다.
+     - 병렬 호출은 먼저 끝난 도구가 앞 번호를 받지만 상태에는 호출 순서로 쌓이므로, 출처마다 번호(`n`)를 함께 저장하고 그래프의 `agent` 노드에서 `ordered_sources()`로 정렬해 i번째 = `[i+1]`이 되게 합니다.
+     - 도구 결과 본문(`format_hits`, `format_web_results`)에는 자체 번호를 붙이지 않습니다. 모델이 보는 번호는 번호표 하나뿐이어야 합니다.
      - 중복 제거와 번호 다시 매기기는 `sources.number_sources()`로 `finalize`에서 합니다.
   4. 커스텀 `TimingMiddleware`: 모델·도구 호출의 지연 시간을 상태 `timings`에 남깁니다(모델은 `ExtendedModelResponse`의 `Command`로). 그래프가 끝나면 `timing_summary()`를 Langfuse 트레이스 메타데이터로 보냅니다.
 - 실제 모델로 확인: `python -m src.agent "질문"` (local_agent 1회 실행, 답변·출처·지연 시간·트레이스 링크 출력)
@@ -222,10 +225,11 @@ rich  python-dotenv  pytest  pytest-asyncio
   - 출처가 0개인데 "모른다" 응답이 아니면 실패로 판정합니다.
   - 출처가 있는데 `[n]` 인용이 하나도 없으면("모른다" 응답 제외) 실패로 판정합니다. 코드 블록 안의 `[0]` 같은 인덱스는 인용으로 보지 않습니다.
   - 웹 보완 단계(`phase="web"`)에서는 웹 출처가 1개 이상인지도 확인합니다. 검색 결과가 없으면 "웹에서도 찾지 못했다"는 응답만 허용합니다.
+  - **인용 정확성 검사** (`check_citations`, 위 규칙 검사를 통과했을 때만): 코드 블록 밖에서 `[n]`이 붙은 문장(최대 `citation_max_claims`개)을 뽑아, 인용한 출처의 `excerpt`와 함께 `get_guard_model()` + `with_structured_output(CitationVerdict)`로 판정합니다. 일부만 뒷받침해도 통과, 출처에 없거나 다른 출처 내용이면 실패이고 맞는 번호가 보이면 `better_citation`으로 알려 줍니다. 답변·출처는 `<claim>`·`<source>` 태그로 감싸 그 안의 지시를 따르지 않게 합니다. 가드 모델 호출이 실패하면 통과로 처리합니다(fail-open, `stage="citation_error"`). `config.toml [guard] citation_check=false`로 끌 수 있습니다.
   - 실패하면 피드백 메시지를 붙여 `agent`로 1회 재시도합니다.
   - 재시도까지 실패하면 경고 배지를 단 답변을 내보냅니다.
   - **비밀값 차단**: 답변에 비밀값으로 보이는 문자열(예: `AKIA`로 시작하는 AWS 키, 40자 길이의 AWS 비밀 키 형태, `sk-`/`pk-lf-`/`sk-lf-`/`tvly-` 접두어 키, `-----BEGIN ... PRIVATE KEY-----`, `password=`·`secret=` 뒤의 값)가 있으면 `***`로 가리고, 재시도 없이 "권한·계정 정보는 답변할 수 없습니다"를 덧붙입니다.
-- 가드 결과는 Langfuse score로 기록합니다(`input_guard`, `output_guard`, `secret_redacted`).
+- 가드 결과는 Langfuse score로 기록합니다(`input_guard`, `output_guard`, `citation_faithful`, `citation_unsupported`, `secret_redacted`).
 - **Langfuse 기록에도 비밀값이 남지 않게** 합니다. 트레이스에 보내기 전 같은 비밀값 마스킹 함수(`src/redact.py`의 `redact`)를 적용합니다(Langfuse의 `mask=` 옵션에 `langfuse_mask` 전달).
 
 ### 5.8 `graph.py` (LangGraph)
@@ -252,7 +256,7 @@ rich  python-dotenv  pytest  pytest-asyncio
   - 메모리에만 있으므로 앱을 끄면 사라집니다. 대화 기록을 저장하지 않는다는 요구사항과 맞아요.
 - **HITL 재개**: 실행 결과에 `__interrupt__`가 있으면 CLI가 먼저 답변과 출처를 출력하고 보완 여부를 묻습니다. 응답은 `graph.ainvoke(Command(resume=True|False), config)`로 전달해 재개합니다.
 - 그래프 구조를 `graph.get_graph().draw_mermaid()`로 `docs/graph.md`에 출력해 둡니다(`python -m src.graph`).
-- **Langfuse 기록**: 그래프는 상태만 계산하고, 질문 1건이 끝나면 CLI가 `report_to_trace(run, state)`로 score(`input_guard`, `output_guard`, `output_guard_retries`, `*_web`, `secret_redacted`, `hitl_web`), 태그(`local_only`/`web_supplemented`/`refused`), 지연 시간 요약을 기록합니다.
+- **Langfuse 기록**: 그래프는 상태만 계산하고, 질문 1건이 끝나면 CLI가 `report_to_trace(run, state)`로 score(`input_guard`, `output_guard`, `output_guard_retries`, `citation_faithful`, `citation_unsupported`, `*_web`, `secret_redacted`, `hitl_web`), 태그(`local_only`/`web_supplemented`/`refused`), 지연 시간 요약을 기록합니다.
 
 ### 5.9 `observability.py` (Observability / Trace)
 - Langfuse Python SDK v5(OpenTelemetry 기반)를 씁니다. `Tracer`(앱당 1개)가 `Langfuse(..., mask=langfuse_mask)` 클라이언트를 들고, 그래프 실행마다 `with tracer.trace(name, session_id=thread_id, tags=..., input=...) as run:`으로 트레이스 하나를 엽니다.
@@ -270,6 +274,7 @@ rich  python-dotenv  pytest  pytest-asyncio
   - `PdfSource(file, page)` → `강의자료.pdf p.12`
   - `CodeSource(path, start, end | cell)` → `week3/train.py L10-25`, `lab2.ipynb cell 4`
   - `WebSource(url, title)`
+- 세 출처 모두 `excerpt`(본문 일부) 필드가 있지만 비교·표시에는 쓰지 않습니다(`compare=False`). 인용 정확성 검사에만 씁니다.
 - 중복을 합치고 번호를 매기는 일은 `finalize` 노드에서 합니다.
 
 ### 5.11 `cli.py` (대화형 CLI)

@@ -53,6 +53,9 @@ class Settings:
     model_call_limit: int = 10
     tool_call_limit: int = 8
     output_guard_retries: int = 1
+    citation_check: bool = True  # 인용 정확성 검사 (가드 모델)
+    citation_max_claims: int = 20
+    citation_excerpt_chars: int = 1500
     allowed_domains: tuple[str, ...] = ()
     extra_sensitive_patterns: tuple[str, ...] = ()
     # 경로
@@ -124,6 +127,7 @@ def load_settings(
     agent = toml.get("agent", {})
     web = toml.get("web", {})
     code = toml.get("code", {})
+    guard = toml.get("guard", {})
 
     code_root_raw = _env("CODE_ROOT")
 
@@ -151,6 +155,9 @@ def load_settings(
         model_call_limit=int(agent.get("model_call_limit", 10)),
         tool_call_limit=int(agent.get("tool_call_limit", 8)),
         output_guard_retries=int(agent.get("output_guard_retries", 1)),
+        citation_check=bool(guard.get("citation_check", True)),
+        citation_max_claims=int(guard.get("citation_max_claims", 20)),
+        citation_excerpt_chars=int(guard.get("citation_excerpt_chars", 1500)),
         allowed_domains=tuple(web.get("allowed_domains", [])),
         extra_sensitive_patterns=tuple(code.get("extra_sensitive_patterns", [])),
     )

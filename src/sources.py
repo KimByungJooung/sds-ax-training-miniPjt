@@ -4,12 +4,15 @@
     PdfSource(file, page)                 → "강의자료.pdf p.12"
     CodeSource(path, start, end | cell)   → "week3/train.py L10-25", "lab2.ipynb cell 4"
     WebSource(url, title)                 → "제목 (https://...)"
+
+모든 출처는 본문 일부 `excerpt`를 함께 들고 있다(인용 정확성 검사용).
+excerpt는 비교·표시에 쓰지 않으므로(compare=False) 같은 위치의 출처는 본문이 달라도 하나로 합쳐진다.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Union
 
 
@@ -18,6 +21,7 @@ class PdfSource:
     file: str
     page: int
     kind: str = "pdf"
+    excerpt: str = field(default="", compare=False, repr=False)
 
     def label(self) -> str:
         return f"{self.file} p.{self.page}"
@@ -30,6 +34,7 @@ class CodeSource:
     end: int | None = None
     cell: int | None = None
     kind: str = "code"
+    excerpt: str = field(default="", compare=False, repr=False)
 
     def label(self) -> str:
         if self.cell is not None:
@@ -46,6 +51,7 @@ class WebSource:
     url: str
     title: str = ""
     kind: str = "web"
+    excerpt: str = field(default="", compare=False, repr=False)
 
     def label(self) -> str:
         title = (self.title or "").strip()

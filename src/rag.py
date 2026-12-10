@@ -438,13 +438,17 @@ _SCORE_LABEL = {"vector": "유사도", "hybrid": "하이브리드", "hybrid_rera
 
 
 def format_hits(hits: list[dict]) -> str:
-    """검색 결과를 모델이 읽을 텍스트로 만든다."""
+    """검색 결과를 모델이 읽을 텍스트로 만든다.
+
+    결과마다 번호를 붙이지 않는다. 인용 번호는 출처 수집 미들웨어가 결과 끝에 붙이는 [인용 번호] 목록
+    하나뿐이어야 한다. (호출마다 1부터 다시 세는 번호가 있으면 두 번째 검색부터 모델이 그 번호로 잘못 인용했다)
+    """
     if not hits:
         return "강의자료에서 관련 내용을 찾지 못했습니다."
     blocks = [
-        f"[강의자료 {i}] {h['file']} p.{h['page']} "
+        f"### {h['file']} p.{h['page']} "
         f"({_SCORE_LABEL.get(h.get('method', 'vector'), '점수')} {h['score']:.2f})\n{h['text']}"
-        for i, h in enumerate(hits, start=1)
+        for h in hits
     ]
     return "\n\n---\n\n".join(blocks)
 
@@ -467,7 +471,9 @@ def make_search_tool(index: LectureIndex) -> BaseTool:
             query: 검색할 내용 (한국어 또는 영어 문장/키워드)
         """
         hits = index.search(query)
-        artifact = [{k: v for k, v in h.items() if k != "text"} for h in hits]
+        # 출처 수집용: 본문 전체 대신 인용 정확성 검사에 쓸 앞부분(excerpt)만 넣는다
+        n = index.settings.citation_excerpt_chars
+        artifact = [{**{k: v for k, v in h.items() if k != "text"}, "excerpt": h["text"][:n]} for h in hits]
         return format_hits(hits), artifact
 
     return search_lectures

@@ -44,9 +44,8 @@ def is_allowed_url(url: str, allowed_domains: tuple[str, ...] | list[str]) -> bo
 def format_web_results(results: list[dict]) -> str:
     if not results:
         return NO_RESULT_MESSAGE
-    blocks = [
-        f"[웹 {i}] {r['title']}\n{r['url']}\n{r['content']}" for i, r in enumerate(results, start=1)
-    ]
+    # 번호 없이 제목·URL만. 인용 번호는 미들웨어의 [인용 번호] 목록 하나로 통일한다 (src/rag.py format_hits 참고)
+    blocks = [f"### {r['title']}\n{r['url']}\n{r['content']}" for r in results]
     return "\n\n---\n\n".join(blocks)
 
 

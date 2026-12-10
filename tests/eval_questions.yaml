@@ -22,8 +22,10 @@ questions:
     type: concept
     question: 청크 크기와 오버랩은 어떻게 정해?
     expect:
-      sources: ["day2-02.pdf p.5"]
-      must_include: ["평가"]
+      # p.5: 분할기 설정 코드, p.6: 권장 값(500~1000자, overlap 50~150)·한국어 토큰 주의 → 둘 중 하나면 정답
+      sources: ["day2-02.pdf p.5", "day2-02.pdf p.6"]
+      match: any
+      # "평가셋으로 정한다"는 day3-07.pdf p.1에 있어 그 페이지가 검색될 때만 나오므로 필수 표현에서 뺐다
 
   - id: q03
     type: concept

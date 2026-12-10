@@ -35,7 +35,7 @@ async def build_runtime(settings: Settings) -> Runtime:
     """시작할 때 한 번 만들어 종료까지 재사용한다. 검색 모델(임베딩·BM25·재랭커)도 미리 불러 둔다."""
     from src.agent import build_agents
     from src.graph import build_graph
-    from src.guards import make_classifier
+    from src.guards import make_citation_checker, make_classifier
     from src.mcp_client import CodeTools
     from src.observability import Tracer
     from src.rag import LectureIndex, make_search_tool
@@ -46,5 +46,6 @@ async def build_runtime(settings: Settings) -> Runtime:
     code = await CodeTools(settings.code_root).connect()
     web_tool = make_web_search_tool(settings)
     agents = build_agents(settings, local_tools=[make_search_tool(index), *code.tools], web_tool=web_tool)
-    graph = build_graph(agents, make_classifier(), settings)
+    checker = make_citation_checker() if settings.citation_check else None
+    graph = build_graph(agents, make_classifier(), settings, citation_checker=checker)
     return Runtime(settings, index, code, web_tool, agents, graph, Tracer(settings))
