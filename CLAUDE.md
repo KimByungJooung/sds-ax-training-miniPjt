@@ -220,6 +220,11 @@ rich  python-dotenv  pytest  pytest-asyncio
 
 ### 5.8 `graph.py` (LangGraph)
 - **State(TypedDict)**: `messages`, `question`, `phase`(`"local"`/`"web"`), `web_available`, `sources`, `answer`, `guard`, `retries`
+  - 구현에서 추가한 키: `agent_messages`(현재 단계 에이전트 대화, 재시도 때 이어서 사용), `final_sources`, `output_ok`, `warning`, `refused`, `web_decision`(`supplemented`/`skipped`), `timings`
+  - `messages`에는 질문(Human)과 최종 답변(AI, 출처 목록 포함)만 쌓습니다. 에이전트에는 최근 10개만 넘깁니다.
+  - `guard`는 `{"input", "output_local", "output_web"}`로 단계별 결과를 따로 남깁니다.
+- **재시도**: 직전 에이전트 대화(`agent_messages`)와 출처를 이어받고 피드백 메시지를 붙여 다시 실행합니다. 도구를 다시 부르지 않고 인용만 고칠 수 있고, 출처 번호도 이어집니다.
+- **차단**: `refuse`는 차단된 질문을 `RemoveMessage`로 대화 기록에서 지워, 주입 시도가 이후 맥락에 남지 않게 합니다.
 - **노드와 엣지**:
   - 노드: `input_guard`, `refuse`, `agent`, `output_guard`, `finalize`, `ask_web`
   - `START` → `input_guard` → 조건부 엣지(통과 → `agent`, 차단 → `refuse`)
@@ -229,13 +234,15 @@ rich  python-dotenv  pytest  pytest-asyncio
     - `answer = interrupt({"type": "ask_web", "prompt": "웹 검색으로 보완할까요? (y/N)"})`로 멈춥니다.
     - 재개 값이 예이면 `phase="web"`, `retries=0`으로 바꿔 `agent`로 가고, 아니면 `END`로 갑니다.
     - 직전 답변과 출처는 `messages`에 그대로 남아 있어, `web_agent`가 이어서 보완합니다.
+    - 직전 단계의 `final_sources`를 `web_agent`의 초기 `sources`로 넘겨, 기존 출처는 `[1]~[k]` 그대로 인용하고 웹 출처는 `[k+1]`부터 번호가 붙습니다.
   - 새 질문이 들어오면 `phase="local"`로 초기화합니다.
 - `compile(checkpointer=InMemorySaver())`로 컴파일합니다.
   - `thread_id`는 CLI 실행마다 하나(uuid)를 씁니다.
   - `/reset` 명령을 입력하면 새 thread_id를 발급합니다.
   - 메모리에만 있으므로 앱을 끄면 사라집니다. 대화 기록을 저장하지 않는다는 요구사항과 맞아요.
 - **HITL 재개**: 실행 결과에 `__interrupt__`가 있으면 CLI가 먼저 답변과 출처를 출력하고 보완 여부를 묻습니다. 응답은 `graph.ainvoke(Command(resume=True|False), config)`로 전달해 재개합니다.
-- 그래프 구조를 `graph.get_graph().draw_mermaid()`로 `docs/graph.md`에 출력해 둡니다.
+- 그래프 구조를 `graph.get_graph().draw_mermaid()`로 `docs/graph.md`에 출력해 둡니다(`python -m src.graph`).
+- **Langfuse 기록**: 그래프는 상태만 계산하고, 질문 1건이 끝나면 CLI가 `report_to_trace(run, state)`로 score(`input_guard`, `output_guard`, `output_guard_retries`, `*_web`, `secret_redacted`, `hitl_web`), 태그(`local_only`/`web_supplemented`/`refused`), 지연 시간 요약을 기록합니다.
 
 ### 5.9 `observability.py` (Observability / Trace)
 - Langfuse Python SDK v5(OpenTelemetry 기반)를 씁니다. `Tracer`(앱당 1개)가 `Langfuse(..., mask=langfuse_mask)` 클라이언트를 들고, 그래프 실행마다 `with tracer.trace(name, session_id=thread_id, tags=..., input=...) as run:`으로 트레이스 하나를 엽니다.

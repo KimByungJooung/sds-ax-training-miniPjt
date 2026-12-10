@@ -48,7 +48,11 @@ class WebSource:
     kind: str = "web"
 
     def label(self) -> str:
-        return f"{self.title} ({self.url})" if self.title and self.title != self.url else self.url
+        title = (self.title or "").strip()
+        # 제목이 없거나 URL 자체인 결과(Tavily가 종종 이렇게 줌)는 URL만 보여 준다
+        if not title or title.startswith(("http://", "https://")) or title.rstrip("/") == self.url.rstrip("/"):
+            return self.url
+        return f"{title} ({self.url})"
 
 
 Source = Union[PdfSource, CodeSource, WebSource]
