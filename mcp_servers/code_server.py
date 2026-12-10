@@ -334,7 +334,8 @@ def _get_cfg() -> CodeRoot | None:
     return _cfg
 
 
-mcp = FastMCP("code-explorer")
+# INFO 로그(요청마다 출력)가 CLI 화면을 어지럽히지 않도록 WARNING 이상만 stderr로 낸다
+mcp = FastMCP("code-explorer", log_level="WARNING")
 
 
 @mcp.tool()
