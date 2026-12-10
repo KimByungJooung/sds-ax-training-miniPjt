@@ -325,6 +325,7 @@ pip install -r requirements.txt
 docker compose -f docker/langfuse/docker-compose.yml up -d   # Langfuse 셀프호스트 (선택)
 python -m src.rag                                           # PDF 색인 (변경분만)
 python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
+npx @modelcontextprotocol/inspector .venv/Scripts/python.exe mcp_servers/code_server.py  # MCP Inspector (프로젝트 루트에서, venv 파이썬으로, Node 필요)
 python cli.py                                               # 대화형 CLI 실행 (VS Code 터미널)
 pytest                                                      # 테스트
 ```
