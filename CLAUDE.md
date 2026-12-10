@@ -48,7 +48,7 @@
 | 기술 | 구현 위치 | 핵심 |
 |---|---|---|
 | LangChain | `src/llm.py`, `src/rag.py`, `src/agent.py` | `ChatBedrockConverse`(Bedrock의 Claude), `PyMuPDFLoader`, `RecursiveCharacterTextSplitter`, `HuggingFaceEmbeddings`, `Chroma`, `create_agent` |
-| RAG | `src/rag.py` | PDF 색인(변경분만), `search_lectures` 도구 |
+| RAG | `src/rag.py` | PDF 색인(변경분만), 하이브리드 검색(BM25+벡터, `EnsembleRetriever`) + 재랭킹(`CrossEncoder`), `search_lectures` 도구 |
 | LangGraph | `src/graph.py` | `StateGraph`, 조건부 엣지, 재시도 루프, `InMemorySaver`, `interrupt`/`Command(resume=...)` |
 | Tool | `src/tools.py`, MCP 서버 | `@tool` 데코레이터 도구 + MCP 도구 + Tavily 검색 |
 | MCP | `mcp_servers/code_server.py`, `src/mcp_client.py` | FastMCP로 서버 구현, `MultiServerMCPClient`로 LangChain 도구로 변환 |
@@ -97,6 +97,7 @@ langchain>=1.0  langgraph  langchain-aws  boto3  langchain-community
 langchain-text-splitters  langchain-huggingface  langchain-chroma
 langchain-mcp-adapters  mcp  langchain-tavily  langfuse
 pymupdf  sentence-transformers  chromadb
+langchain-classic  rank-bm25  kiwipiepy
 rich  python-dotenv  pytest  pytest-asyncio
 ```
 
@@ -142,6 +143,13 @@ rich  python-dotenv  pytest  pytest-asyncio
 4. 임베딩은 `HuggingFaceEmbeddings("intfloat/multilingual-e5-base")`를 씁니다. e5 규칙에 따라 질의에는 `query: `, 문서에는 `passage: ` 접두어를 붙입니다.
 5. `Chroma(persist_directory=".index")`에 메타데이터 `{source, page, chunk_id}`와 함께 저장합니다.
 6. `search_lectures(query: str)` `@tool`은 `[{text, file, page}]`를 반환합니다.
+6-1. **검색 방식** (`config.toml [rag] search_mode`, 기본 `hybrid_rerank`):
+   - `vector`: `Chroma.similarity_search_with_score`만 사용
+   - `hybrid`: `BM25Retriever`(langchain_community, Kiwi 형태소 토크나이저 `korean_tokenizer`) + 벡터 검색기를 `EnsembleRetriever`(langchain_classic, 가중 RRF, `weights=[bm25_weight, 1-bm25_weight]`, `id_key="chunk_id"`)로 합칩니다. BM25는 Chroma에 저장된 청크로 메모리에 만들고, `sync()`로 청크가 바뀌면 다시 만듭니다.
+   - `hybrid_rerank`: 하이브리드로 검색기마다 `rerank_candidates`개 후보를 가져온 뒤 `CrossEncoder(reranker_model)`(기본 `BAAI/bge-reranker-v2-m3`, 점수 0~1)로 다시 정렬해 상위 `top_k`개를 씁니다. `rerank_min_score` 미만은 버립니다. 기본값(측정 후 결정): 후보 6개, `rerank_max_length=512`, `rerank_min_score=0.1` — CPU에서 검색 1회 약 9초
+   - 토크나이저는 강의(day2-05)와 같이 명사·어간·숫자·외국어(영문 식별자)만 남기고 영문은 소문자로 맞춥니다.
+   - CLI 시작 시 `LectureIndex.warm_up()`으로 임베딩·BM25·재랭커를 미리 불러옵니다.
+   - 비교: `python -m src.evaluate --retrieval`이 `tests/eval_retrieval.yaml`(의미형·키워드형·무관한 질문)로 세 방식의 hit@k·MRR·지연 시간·점수 분포를 보여 줍니다(모델 호출 없음).
 7. 색인 진입점은 `python -m src.rag`와 CLI의 `/index` 명령입니다.
 
 ### 5.3 `mcp_servers/code_server.py` (MCP)

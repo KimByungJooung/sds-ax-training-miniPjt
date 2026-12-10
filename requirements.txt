@@ -3,6 +3,7 @@ langchain>=1.0
 langgraph
 langchain-aws
 langchain-community
+langchain-classic          # EnsembleRetriever (하이브리드 검색)
 langchain-text-splitters
 langchain-huggingface
 langchain-chroma
@@ -16,6 +17,8 @@ boto3
 pymupdf
 sentence-transformers
 chromadb
+rank-bm25                  # BM25Retriever
+kiwipiepy                  # 한국어 형태소 분석 (BM25 토크나이저)
 
 # MCP 서버
 mcp

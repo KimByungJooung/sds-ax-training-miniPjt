@@ -4,10 +4,16 @@
 - 파일별 SHA-256을 `.index/manifest.json`에 기록해 바뀐 파일만 다시 색인한다.
 - `search_lectures` 도구는 본문(content)과 출처 목록(artifact)을 함께 돌려준다.
 
+검색 방식 (config.toml [rag] search_mode):
+    vector         벡터 유사도 검색만
+    hybrid         BM25(Kiwi 형태소) + 벡터를 EnsembleRetriever(RRF)로 합침
+    hybrid_rerank  하이브리드로 후보를 넓게 가져온 뒤 CrossEncoder 재랭커로 다시 정렬 (기본)
+
 사용법:
-    python -m src.rag                 # 변경분 색인
-    python -m src.rag --rebuild       # 전체 재색인
-    python -m src.rag --query "질문"  # 검색 결과 확인
+    python -m src.rag                       # 변경분 색인
+    python -m src.rag --rebuild             # 전체 재색인
+    python -m src.rag --query "질문"        # 검색 결과 확인
+    python -m src.rag --query "질문" --mode vector
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Callable, Sequence
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -138,6 +145,50 @@ def _make_vectorstore(index_dir: Path, embeddings: Embeddings):
 
 
 # ---------------------------------------------------------------------------
+# 하이브리드 검색 부품: 한국어 토크나이저(BM25용), 재랭커
+# ---------------------------------------------------------------------------
+
+SEARCH_MODES = ("vector", "hybrid", "hybrid_rerank")
+# 명사(일반·고유·의존), 수사, 동사·형용사 어간, 어근, 숫자, 외국어(영문 식별자), 한자
+_KEEP_TAGS = {"NNG", "NNP", "NNB", "NR", "VV", "VA", "XR", "SN", "SL", "SH"}
+_kiwi = None
+
+
+def korean_tokenizer(text: str) -> list[str]:
+    """BM25용 한국어 형태소 토크나이저 (Kiwi). 영문 식별자는 소문자로 맞춘다.
+
+    Kiwi는 사전을 불러오는 데 몇 초 걸리므로 처음 쓸 때 한 번만 만든다.
+    """
+    global _kiwi
+    if _kiwi is None:
+        from kiwipiepy import Kiwi
+
+        _kiwi = Kiwi()
+    return [t.form.lower() for t in _kiwi.tokenize(text) if t.tag in _KEEP_TAGS]
+
+
+# (질문, [청크 본문]) → [점수]. 테스트에서는 가짜 함수를 넣는다.
+Reranker = Callable[[str, Sequence[str]], Sequence[float]]
+
+
+def make_cross_encoder(model_name: str, max_length: int = 512) -> Reranker:
+    """sentence-transformers CrossEncoder 재랭커. 점수는 0~1 (sigmoid).
+
+    max_length: 질문+청크를 이 토큰 수로 자른다. CPU에서는 짧을수록 빠르다.
+    """
+    from sentence_transformers import CrossEncoder
+
+    model = CrossEncoder(model_name, max_length=max_length)
+
+    def rerank(query: str, texts: Sequence[str]) -> Sequence[float]:
+        if not texts:
+            return []
+        return [float(s) for s in model.predict([(query, t) for t in texts])]
+
+    return rerank
+
+
+# ---------------------------------------------------------------------------
 # 색인
 # ---------------------------------------------------------------------------
 
@@ -172,10 +223,17 @@ class IndexStats:
 class LectureIndex:
     """PDF 강의자료 색인과 검색."""
 
-    def __init__(self, settings: Settings, embeddings: Embeddings | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        embeddings: Embeddings | None = None,
+        reranker: Reranker | None = None,
+    ):
         self.settings = settings
         self._embeddings = embeddings
         self._vectorstore = None
+        self._reranker = reranker
+        self._bm25 = None  # 색인이 바뀌면 None으로 돌려 다시 만든다
 
     # -- 내부 -----------------------------------------------------------------
 
@@ -269,6 +327,8 @@ class LectureIndex:
             manifest["last_updated"] = known[source]["indexed_at"]
             self._save_manifest(manifest)
 
+        if report.added or report.updated or report.removed:
+            self._bm25 = None  # 청크가 바뀌었으니 BM25를 다시 만든다
         report.seconds = time.perf_counter() - start
         return report
 
@@ -281,26 +341,92 @@ class LectureIndex:
             last_updated=manifest.get("last_updated"),
         )
 
-    def search(self, query: str, k: int | None = None) -> list[dict]:
-        """질의와 가까운 청크를 찾는다.
+    # -- 검색 ---------------------------------------------------------------
+
+    @property
+    def reranker(self) -> Reranker:
+        if self._reranker is None:
+            self._reranker = make_cross_encoder(self.settings.reranker_model, self.settings.rerank_max_length)
+        return self._reranker
+
+    def _all_chunks(self) -> list[Document]:
+        data = self.vectorstore.get(include=["documents", "metadatas"])
+        return [Document(page_content=t, metadata=m) for t, m in zip(data["documents"], data["metadatas"])]
+
+    @property
+    def bm25(self):
+        """BM25 검색기. Chroma에 저장된 청크로 메모리에 만든다 (색인이 바뀌면 다시)."""
+        if self._bm25 is None:
+            from langchain_community.retrievers import BM25Retriever
+
+            chunks = self._all_chunks()
+            if not chunks:
+                return None
+            self._bm25 = BM25Retriever.from_documents(
+                chunks, preprocess_func=korean_tokenizer, k=self.settings.rerank_candidates
+            )
+        return self._bm25
+
+    def hybrid_retriever(self, k: int):
+        """BM25 + 벡터를 EnsembleRetriever(가중 RRF)로 합친 검색기. 검색기마다 k개 후보."""
+        from langchain_classic.retrievers import EnsembleRetriever
+
+        bm25 = self.bm25
+        bm25.k = k
+        vector = self.vectorstore.as_retriever(search_kwargs={"k": k})
+        w = self.settings.bm25_weight
+        return EnsembleRetriever(retrievers=[bm25, vector], weights=[w, 1 - w], id_key="chunk_id")
+
+    def warm_up(self) -> None:
+        """임베딩 모델·BM25·재랭커를 미리 불러 둔다 (CLI 시작 시)."""
+        _ = self.vectorstore
+        if self.settings.search_mode != "vector" and self.stats().chunks:
+            _ = self.bm25
+        if self.settings.search_mode == "hybrid_rerank":
+            _ = self.reranker
+
+    def search(self, query: str, k: int | None = None, mode: str | None = None) -> list[dict]:
+        """질의와 관련된 청크를 찾는다.
 
         Returns:
-            [{"text", "file", "page", "chunk_id", "score"}] — score는 코사인 유사도(높을수록 가까움).
+            [{"text", "file", "page", "chunk_id", "score", "method"}]
+            - vector: score = 코사인 유사도
+            - hybrid: score = 하이브리드 순위 기반 점수(1/순위), 상대 비교용
+            - hybrid_rerank: score = 재랭커 점수(0~1). rerank_min_score 미만은 버린다
         """
         k = k or self.settings.top_k
+        mode = mode or self.settings.search_mode
+        if mode not in SEARCH_MODES:
+            raise ValueError(f"알 수 없는 검색 방식: {mode} (가능: {', '.join(SEARCH_MODES)})")
         if self.stats().chunks == 0:
             return []
-        results = self.vectorstore.similarity_search_with_score(query, k=k)
+
+        if mode == "vector":
+            results = self.vectorstore.similarity_search_with_score(query, k=k)
+            return [_hit(doc, round(1.0 - float(distance), 4), mode) for doc, distance in results]
+
+        candidates = self.hybrid_retriever(self.settings.rerank_candidates).invoke(query)
+        if mode == "hybrid":
+            return [_hit(doc, round(1.0 / rank, 4), mode) for rank, doc in enumerate(candidates[:k], start=1)]
+
+        scores = self.reranker(query, [d.page_content for d in candidates])
+        ranked = sorted(zip(candidates, scores), key=lambda x: x[1], reverse=True)
         return [
-            {
-                "text": doc.page_content,
-                "file": doc.metadata["source"],
-                "page": doc.metadata["page"],
-                "chunk_id": doc.metadata.get("chunk_id"),
-                "score": round(1.0 - float(distance), 4),  # 코사인 거리 → 유사도
-            }
-            for doc, distance in results
-        ]
+            _hit(doc, round(float(score), 4), mode)
+            for doc, score in ranked
+            if score >= self.settings.rerank_min_score
+        ][:k]
+
+
+def _hit(doc: Document, score: float, method: str) -> dict:
+    return {
+        "text": doc.page_content,
+        "file": doc.metadata["source"],
+        "page": doc.metadata["page"],
+        "chunk_id": doc.metadata.get("chunk_id"),
+        "score": score,
+        "method": method,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -308,12 +434,16 @@ class LectureIndex:
 # ---------------------------------------------------------------------------
 
 
+_SCORE_LABEL = {"vector": "유사도", "hybrid": "하이브리드", "hybrid_rerank": "관련도"}
+
+
 def format_hits(hits: list[dict]) -> str:
     """검색 결과를 모델이 읽을 텍스트로 만든다."""
     if not hits:
         return "강의자료에서 관련 내용을 찾지 못했습니다."
     blocks = [
-        f"[강의자료 {i}] {h['file']} p.{h['page']} (유사도 {h['score']:.2f})\n{h['text']}"
+        f"[강의자료 {i}] {h['file']} p.{h['page']} "
+        f"({_SCORE_LABEL.get(h.get('method', 'vector'), '점수')} {h['score']:.2f})\n{h['text']}"
         for i, h in enumerate(hits, start=1)
     ]
     return "\n\n---\n\n".join(blocks)
@@ -353,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rebuild", action="store_true", help="모든 파일을 다시 색인")
     parser.add_argument("--query", help="색인 후 검색해 볼 질문")
     parser.add_argument("-k", type=int, default=None, help="검색 결과 수")
+    parser.add_argument("--mode", choices=SEARCH_MODES, default=None, help="검색 방식 (기본: config.toml)")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.WARNING)
@@ -375,10 +506,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"현재 색인: PDF {stats.files}개 · 청크 {stats.chunks}개 · 마지막 갱신 {stats.last_updated}")
 
     if args.query:
-        print(f"\n검색: {args.query}")
-        for i, hit in enumerate(index.search(args.query, args.k), start=1):
+        mode = args.mode or settings.search_mode
+        print(f"\n검색 ({mode}): {args.query}")
+        for i, hit in enumerate(index.search(args.query, args.k, mode), start=1):
             preview = " ".join(hit["text"].split())[:120]
-            print(f"  {i}. {hit['file']} p.{hit['page']} (유사도 {hit['score']:.3f}) {preview}")
+            label = _SCORE_LABEL.get(hit["method"], "점수")
+            print(f"  {i}. {hit['file']} p.{hit['page']} ({label} {hit['score']:.3f}) {preview}")
     return 1 if report.failed else 0
 
 

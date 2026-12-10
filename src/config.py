@@ -43,6 +43,13 @@ class Settings:
     top_k: int = 6
     chunk_size: int = 800
     chunk_overlap: int = 150
+    # 검색 방식: "vector" | "hybrid" | "hybrid_rerank"
+    search_mode: str = "hybrid_rerank"
+    bm25_weight: float = 0.5  # 하이브리드에서 BM25 비중 (벡터 = 1 - bm25_weight)
+    rerank_candidates: int = 6  # 검색기마다 가져올 후보 수 (재랭킹 전)
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_min_score: float = 0.1  # 재랭커 점수(0~1)가 이보다 낮은 청크는 버림
+    rerank_max_length: int = 512  # 재랭커 입력(질문+청크) 최대 토큰 수. 짧을수록 빠름
     model_call_limit: int = 10
     tool_call_limit: int = 8
     output_guard_retries: int = 1
@@ -135,6 +142,12 @@ def load_settings(
         top_k=int(rag.get("top_k", 6)),
         chunk_size=int(rag.get("chunk_size", 800)),
         chunk_overlap=int(rag.get("chunk_overlap", 150)),
+        search_mode=str(rag.get("search_mode", "hybrid_rerank")),
+        bm25_weight=float(rag.get("bm25_weight", 0.5)),
+        rerank_candidates=int(rag.get("rerank_candidates", 6)),
+        reranker_model=str(rag.get("reranker_model", "BAAI/bge-reranker-v2-m3")),
+        rerank_min_score=float(rag.get("rerank_min_score", 0.1)),
+        rerank_max_length=int(rag.get("rerank_max_length", 512)),
         model_call_limit=int(agent.get("model_call_limit", 10)),
         tool_call_limit=int(agent.get("tool_call_limit", 8)),
         output_guard_retries=int(agent.get("output_guard_retries", 1)),

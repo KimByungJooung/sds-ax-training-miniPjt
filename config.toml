@@ -5,6 +5,13 @@ embedding_model = "intfloat/multilingual-e5-base"
 top_k = 6
 chunk_size = 800
 chunk_overlap = 150
+# 검색 방식: "vector"(벡터만) | "hybrid"(BM25+벡터, RRF) | "hybrid_rerank"(하이브리드 후 재랭킹)
+search_mode = "hybrid_rerank"
+bm25_weight = 0.5            # 하이브리드에서 BM25 비중 (벡터 = 1 - bm25_weight)
+rerank_candidates = 6        # 검색기마다 가져올 후보 수 (재랭킹 전). 20개와 정확도가 같고 CPU에서 3배 빠름
+reranker_model = "BAAI/bge-reranker-v2-m3"
+rerank_min_score = 0.1       # 재랭커 점수(0~1)가 이보다 낮은 청크는 버림 (측정: 정답 최저 0.32, 무관한 질문 최고 0.01)
+rerank_max_length = 512      # 재랭커 입력 최대 토큰 수 (256이면 더 빠르지만 순위가 나빠짐)
 
 [agent]
 model_call_limit = 10

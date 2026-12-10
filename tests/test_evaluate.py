@@ -97,3 +97,35 @@ def test_write_report(tmp_path):
     path = write_report([r], tmp_path / "report.md")
     text = path.read_text(encoding="utf-8")
     assert "통과 1/1" in text and "day5-03.pdf p.11" in text
+
+
+# -- 검색 전용 평가 -----------------------------------------------------------
+
+from src.evaluate import first_relevant_rank, load_retrieval_cases, summarize_retrieval  # noqa: E402
+
+
+def test_retrieval_file_is_valid():
+    cases = load_retrieval_cases()
+    assert {c.group for c in cases} == {"semantic", "keyword", "none"}
+    assert len({c.id for c in cases}) == len(cases)
+    for c in cases:
+        assert bool(c.relevant) == (c.group != "none")
+
+
+def test_first_relevant_rank():
+    hits = [{"file": "a.pdf", "page": 1}, {"file": "b.pdf", "page": 2}, {"file": "c.pdf", "page": 3}]
+    assert first_relevant_rank(hits, ["b.pdf p.2", "c.pdf p.3"]) == 2
+    assert first_relevant_rank(hits, ["z.pdf p.1"]) is None
+
+
+def test_summarize_retrieval():
+    rows = [
+        {"group": "semantic", "rank": 1, "top_score": 0.9, "ms": 10},
+        {"group": "semantic", "rank": None, "top_score": 0.5, "ms": 10},
+        {"group": "keyword", "rank": 2, "top_score": 0.7, "ms": 10},
+        {"group": "none", "rank": None, "top_score": 0.1, "ms": 10},
+    ]
+    s = summarize_retrieval(rows)
+    assert s["semantic_hit"] == 0.5 and s["semantic_mrr"] == 0.5
+    assert s["keyword_hit"] == 1.0 and s["keyword_mrr"] == 0.5
+    assert s["relevant_top1_min"] == 0.9 and s["none_top_max"] == 0.1

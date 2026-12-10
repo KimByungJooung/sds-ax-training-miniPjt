@@ -2,6 +2,8 @@
 
     python -m src.evaluate              # 전체 (본 질문 + 가드 케이스)
     python -m src.evaluate q05 g01      # 일부만
+    python -m src.evaluate --retrieval  # 검색만 비교 (vector / hybrid / hybrid_rerank, 모델 호출 없음)
+    python -m src.evaluate --retrieval vector,hybrid
 
 판정 항목 (해당하는 것만):
     refused       입력 가드 차단 여부가 기대와 같은가
@@ -237,6 +239,144 @@ def write_report(results: list[CaseResult], path: Path) -> Path:
     return path
 
 
+# ---------------------------------------------------------------------------
+# 검색 전용 평가 (모델 호출 없음)
+# ---------------------------------------------------------------------------
+
+RETRIEVAL_FILE = PROJECT_ROOT / "tests" / "eval_retrieval.yaml"
+
+
+@dataclass
+class RetrievalCase:
+    id: str
+    group: str  # semantic | keyword | none
+    query: str
+    relevant: list[str] = field(default_factory=list)
+
+
+def load_retrieval_cases(path: Path = RETRIEVAL_FILE) -> list[RetrievalCase]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return [
+        RetrievalCase(item["id"], group, item["query"], list(item.get("relevant", []) or []))
+        for group in ("semantic", "keyword", "none")
+        for item in data.get(group, []) or []
+    ]
+
+
+def first_relevant_rank(hits: list[dict], relevant: list[str]) -> int | None:
+    """정답 페이지가 처음 나온 순위 (1부터). 없으면 None."""
+    for rank, h in enumerate(hits, start=1):
+        if any(source_matches(r, {"kind": "pdf", "file": h["file"], "page": h["page"]}) for r in relevant):
+            return rank
+    return None
+
+
+def summarize_retrieval(rows: list[dict]) -> dict:
+    """[{group, rank, top_score, ms}] → 그룹별 hit@k·MRR, none 그룹의 최고 점수, 평균 지연 시간."""
+    out: dict = {}
+    for group in ("semantic", "keyword"):
+        ranks = [r["rank"] for r in rows if r["group"] == group]
+        if ranks:
+            out[f"{group}_hit"] = sum(r is not None for r in ranks) / len(ranks)
+            out[f"{group}_mrr"] = sum(1 / r for r in ranks if r) / len(ranks)
+    relevant_top = [r["top_score"] for r in rows if r["group"] != "none" and r["rank"] == 1]
+    none_top = [r["top_score"] for r in rows if r["group"] == "none" and r["top_score"] is not None]
+    out["relevant_top1_min"] = min(relevant_top) if relevant_top else None
+    out["none_top_max"] = max(none_top) if none_top else None
+    out["ms_avg"] = sum(r["ms"] for r in rows) / len(rows) if rows else 0
+    return out
+
+
+def run_retrieval(
+    modes: list[str],
+    reranker_model: str | None = None,
+    candidates: int | None = None,
+    max_length: int | None = None,
+) -> int:
+    """검색 방식별로 같은 질문을 돌려 비교한다. 재랭킹은 점수 분포를 보려고 기준선 없이 실행한다.
+
+    Args:
+        reranker_model: 재랭커 모델 바꿔 보기 (기본: config.toml)
+        candidates: 검색기마다 가져올 후보 수 바꿔 보기 (기본: config.toml)
+    """
+    import dataclasses
+
+    from rich.console import Console
+    from rich.table import Table
+
+    from src.config import load_settings
+    from src.rag import LectureIndex
+
+    console = Console()
+    base = load_settings()
+    settings = dataclasses.replace(
+        base,
+        rerank_min_score=0.0,
+        reranker_model=reranker_model or base.reranker_model,
+        rerank_candidates=candidates or base.rerank_candidates,
+        rerank_max_length=max_length or base.rerank_max_length,
+    )
+    console.print(
+        f"재랭커: {settings.reranker_model} · 검색기별 후보 {settings.rerank_candidates}개"
+        f" · 최대 {settings.rerank_max_length}토큰"
+    )
+    index = LectureIndex(settings)
+    cases = load_retrieval_cases()
+    with console.status("검색 모델 불러오는 중 (임베딩·BM25·재랭커)", spinner="dots"):
+        _ = index.vectorstore
+        if any(m != "vector" for m in modes):
+            _ = index.bm25
+        if "hybrid_rerank" in modes:
+            _ = index.reranker
+
+    detail = Table(title=f"질문별 정답 순위 (top_k={settings.top_k}, 없으면 -)")
+    detail.add_column("id")
+    detail.add_column("질문")
+    for m in modes:
+        detail.add_column(m)
+    per_mode: dict[str, list[dict]] = {m: [] for m in modes}
+    cells: dict[str, list[str]] = {c.id: [] for c in cases}
+    for mode in modes:
+        for c in cases:
+            started = time.perf_counter()
+            hits = index.search(c.query, mode=mode)
+            ms = (time.perf_counter() - started) * 1000
+            rank = first_relevant_rank(hits, c.relevant) if c.relevant else None
+            top = hits[0]["score"] if hits else None
+            per_mode[mode].append({"group": c.group, "rank": rank, "top_score": top, "ms": ms})
+            if c.group == "none":
+                cells[c.id].append(f"최고 {top:.2f}" if top is not None else "결과 없음")
+            else:
+                cells[c.id].append(str(rank) if rank else "-")
+    for c in cases:
+        detail.add_row(c.id, c.query[:28], *cells[c.id])
+    console.print(detail)
+
+    summary = Table(title="검색 방식 비교")
+    summary.add_column("지표")
+    for m in modes:
+        summary.add_column(m)
+    stats = {m: summarize_retrieval(per_mode[m]) for m in modes}
+
+    def fmt(v, pct=False):
+        if v is None:
+            return "-"
+        return f"{v * 100:.0f}%" if pct else f"{v:.2f}"
+
+    for key, name, pct in [
+        ("semantic_hit", "의미형 hit@k", True),
+        ("semantic_mrr", "의미형 MRR", False),
+        ("keyword_hit", "키워드형 hit@k", True),
+        ("keyword_mrr", "키워드형 MRR", False),
+        ("relevant_top1_min", "정답 1위일 때 최저 점수", False),
+        ("none_top_max", "무관한 질문 최고 점수", False),
+    ]:
+        summary.add_row(name, *[fmt(stats[m].get(key), pct) for m in modes])
+    summary.add_row("평균 지연(ms)", *[f"{stats[m]['ms_avg']:.0f}" for m in modes])
+    console.print(summary)
+    return 0
+
+
 async def _main(ids: list[str]) -> int:
     from rich.console import Console
     from rich.table import Table
@@ -276,4 +416,15 @@ async def _main(ids: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(_main(sys.argv[1:])))
+    args = sys.argv[1:]
+    if args and args[0] == "--retrieval":
+        import argparse
+
+        p = argparse.ArgumentParser(prog="python -m src.evaluate --retrieval")
+        p.add_argument("modes", nargs="?", default="vector,hybrid,hybrid_rerank")
+        p.add_argument("--reranker", default=None, help="재랭커 모델 (기본: config.toml)")
+        p.add_argument("--candidates", type=int, default=None, help="검색기별 후보 수 (기본: config.toml)")
+        p.add_argument("--max-length", type=int, default=None, help="재랭커 최대 토큰 수 (기본: config.toml)")
+        a = p.parse_args(args[1:])
+        sys.exit(run_retrieval(a.modes.split(","), a.reranker, a.candidates, a.max_length))
+    sys.exit(asyncio.run(_main(args)))

@@ -1,0 +1,68 @@
+# 검색 전용 평가 세트 (모델 호출 없음): 검색 방식(vector / hybrid / hybrid_rerank) 비교용
+#
+#   python -m src.evaluate --retrieval
+#
+# relevant: 정답 페이지 ("파일 p.페이지"). 상위 k개 안에 하나라도 있으면 hit.
+#   - semantic: 의미형 질문 (eval_questions.yaml의 강의자료 질문과 같은 정답)
+#   - keyword : 식별자·정확한 용어 질문. 정답은 PDF 원문에 그 용어가 실제로 나오는 페이지
+# none: 관련 자료가 없는 질문. 재랭커 점수 기준선(rerank_min_score)을 정하는 데 쓴다.
+
+semantic:
+  - id: s01
+    query: RAG가 필요한 이유는 뭐야?
+    relevant: ["Day1_Rag개념과_필요성.pdf p.2", "Day1_Rag개념과_필요성.pdf p.1", "Day1_Rag개념과_필요성.pdf p.7"]
+  - id: s02
+    query: 청크 크기와 오버랩은 어떻게 정해?
+    relevant: ["day2-02.pdf p.5"]
+  - id: s03
+    query: 재랭킹은 왜 쓰고 어떻게 동작해?
+    relevant: ["day2-05.pdf p.6"]
+  - id: s04
+    query: 하이브리드 검색에서 BM25가 필요한 이유는?
+    relevant: ["day2-05.pdf p.8", "day2-05.pdf p.4", "day2-05.pdf p.5"]
+  - id: s05
+    query: LangGraph에서 interrupt로 멈춘 그래프를 재개할 때 thread_id는 어떻게 해야 해?
+    relevant: ["day5-03.pdf p.11"]
+  - id: s06
+    query: stdio로 MCP 서버를 돌릴 때 print를 쓰면 왜 안 돼?
+    relevant: ["day4-04.pdf p.8", "day4-03.pdf p.4"]
+
+keyword:
+  - id: k01
+    query: ToolCallLimitMiddleware
+    relevant: ["day5-01.pdf p.7", "day5-01.pdf p.8", "day5-02.pdf p.13", "day5-05.pdf p.12", "day5-05.pdf p.13"]
+  - id: k02
+    query: AsyncSqliteSaver 사용법
+    relevant: ["day5-05.pdf p.12", "day5-05.pdf p.13", "day5-05.pdf p.15", "day7-02.pdf p.7"]
+  - id: k03
+    query: bge-reranker-v2-m3
+    relevant: ["day2-05.pdf p.6"]
+  - id: k04
+    query: Streamable HTTP는 언제 써?
+    relevant: ["day4-03.pdf p.4"]
+  - id: k05
+    query: FastMCP로 서버 만들기
+    relevant: ["day4-04.pdf p.1", "day4-04.pdf p.6"]
+  - id: k06
+    query: RecursiveCharacterTextSplitter 설정
+    relevant: ["day2-02.pdf p.5", "day2-02.pdf p.8"]
+  - id: k07
+    query: TR-102 양식
+    relevant: ["day2-02.pdf p.3", "day2-05.pdf p.1", "day2-05.pdf p.2", "day2-05.pdf p.3", "day2-05.pdf p.4", "day2-05.pdf p.8"]
+  - id: k08
+    query: Faithfulness 지표
+    relevant: ["day7-04.pdf p.13"]
+  - id: k09
+    query: EnsembleRetriever 가중치
+    relevant: ["day2-05.pdf p.3", "day2-05.pdf p.4", "day2-05.pdf p.5"]
+  - id: k10
+    query: MultiServerMCPClient 연결
+    relevant: ["day4-03.pdf p.3", "day4-04.pdf p.13", "day4-05.pdf p.1", "day4-05.pdf p.4", "day4-05.pdf p.5", "day5-05.pdf p.12", "day6-04_.pdf p.5", "day6-04_.pdf p.6"]
+
+none:
+  - id: n01
+    query: 강의에서 RAG 앱을 Kubernetes에 배포하는 방법
+  - id: n02
+    query: 김치찌개 맛있게 끓이는 법
+  - id: n03
+    query: 주식 투자 수익률 높이는 방법

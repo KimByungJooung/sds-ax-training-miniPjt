@@ -32,7 +32,7 @@ class Runtime:
 
 
 async def build_runtime(settings: Settings) -> Runtime:
-    """시작할 때 한 번 만들어 종료까지 재사용한다. 임베딩 모델도 미리 불러 둔다."""
+    """시작할 때 한 번 만들어 종료까지 재사용한다. 검색 모델(임베딩·BM25·재랭커)도 미리 불러 둔다."""
     from src.agent import build_agents
     from src.graph import build_graph
     from src.guards import make_classifier
@@ -42,7 +42,7 @@ async def build_runtime(settings: Settings) -> Runtime:
     from src.tools import make_web_search_tool
 
     index = LectureIndex(settings)
-    await asyncio.to_thread(lambda: index.vectorstore)
+    await asyncio.to_thread(index.warm_up)  # 임베딩 모델·BM25·재랭커
     code = await CodeTools(settings.code_root).connect()
     web_tool = make_web_search_tool(settings)
     agents = build_agents(settings, local_tools=[make_search_tool(index), *code.tools], web_tool=web_tool)
