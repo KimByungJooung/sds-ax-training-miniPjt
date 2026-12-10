@@ -179,8 +179,11 @@ rich  python-dotenv  pytest  pytest-asyncio
   2. `ToolCallLimitMiddleware(run_limit=tool_call_limit)`
   3. 커스텀 `SourceCollectorMiddleware`:
      - 도구 호출을 감싸는 훅(`wrap_tool_call`)에서 도구 결과를 해석해 `Source`로 상태에 누적합니다.
-     - PDF는 파일+페이지, 코드는 경로+줄/셀, 웹은 URL을 기록합니다.
-  4. 커스텀 `TimingMiddleware`: 모델·도구 호출의 지연 시간을 Langfuse 메타데이터로 남깁니다.
+     - PDF는 파일+페이지(`search_lectures` artifact), 코드는 경로+줄/셀(`read_code_file`·`grep_code` 결과 텍스트), 웹은 URL(`web_search` artifact)을 기록합니다.
+     - 상태 `sources`(`operator.add` 리듀서)에 누적하고, 도구 결과 끝에 `[인용 번호] [3] a.pdf p.2 · ...` 번호표를 붙여 모델이 그 번호로 인용하게 합니다. 한 응답의 병렬 도구 호출끼리 번호가 겹치지 않게 예약합니다.
+     - 중복 제거와 번호 다시 매기기는 `sources.number_sources()`로 `finalize`에서 합니다.
+  4. 커스텀 `TimingMiddleware`: 모델·도구 호출의 지연 시간을 상태 `timings`에 남깁니다(모델은 `ExtendedModelResponse`의 `Command`로). 그래프가 끝나면 `timing_summary()`를 Langfuse 트레이스 메타데이터로 보냅니다.
+- 실제 모델로 확인: `python -m src.agent "질문"` (local_agent 1회 실행, 답변·출처·지연 시간·트레이스 링크 출력)
 - **시스템 프롬프트 핵심 (공통)**:
   - 도구로 얻은 내용만 근거로 한국어로 답한다.
   - 개념 질문은 `search_lectures`를 먼저 쓴다.
@@ -325,6 +328,7 @@ rich  python-dotenv  pytest  pytest-asyncio
 ```bash
 pip install -r requirements.txt
 python -m src.observability                                 # Langfuse Cloud 접속 확인 (테스트 트레이스 1건)
+python -m src.agent "질문"                                   # 에이전트 단독 실행 (실제 Bedrock·도구, 트레이스 남김)
 python -m src.rag                                           # PDF 색인 (변경분만)
 python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
 npx @modelcontextprotocol/inspector .venv/Scripts/python.exe mcp_servers/code_server.py  # MCP Inspector (프로젝트 루트에서, venv 파이썬으로, Node 필요)
