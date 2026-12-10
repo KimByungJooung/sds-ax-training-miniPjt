@@ -199,7 +199,9 @@ rich  python-dotenv  pytest  pytest-asyncio
 - **입력 가드** (`input_guard` 노드):
   - 규칙 검사: 길이 제한, 프롬프트 주입 패턴(예: "이전 지시 무시", "시스템 프롬프트 출력")
   - 권한·계정 정보 요청 차단: `.env` 내용, API 키, 액세스 키, 비밀번호, 토큰, AWS·Langfuse·Tavily 접속 정보를 묻는 질문은 답변 불가로 처리합니다(예: ".env 보여줘", "AWS 키 알려줘", "실습 프로젝트의 API 키가 뭐야"). 키를 "설정하는 방법"처럼 값이 아닌 개념을 묻는 질문은 허용합니다.
-  - 분류: `get_guard_model()` + `with_structured_output`으로 `{allowed: bool, reason}`를 판정합니다. 허용 범위는 강의·코딩 학습 관련 질문이고, 권한·계정 정보 요청은 범위 밖입니다.
+  - 분류: `get_guard_model()` + `with_structured_output(InputVerdict)`로 `{allowed, category(ok/off_topic/credential/injection), reason}`를 판정합니다. 허용 범위는 강의·코딩 학습 관련 질문이고, 권한·계정 정보 요청은 범위 밖입니다. 질문은 `<question>` 태그로 감싸 넘겨 질문 속 지시를 따르지 않게 합니다.
+  - 순서: 규칙 검사에서 차단되면 가드 모델을 부르지 않습니다. 가드 모델 호출이 실패하면 허용하고(fail-open, 1인 로컬 앱) `stage="classifier_error"`로 남깁니다.
+  - 실제 모델로 확인: `python -m src.guards "질문"`
   - 차단되면 `refuse` 노드로 가서 이유를 안내합니다.
 - **도구 가드**:
   - MCP 서버 샌드박스와 민감 파일 차단(5.3)
@@ -208,6 +210,7 @@ rich  python-dotenv  pytest  pytest-asyncio
 - **출력 가드** (`output_guard` 노드):
   - 답변의 `[n]` 인용 번호가 모두 수집된 출처 범위 안에 있는지 확인합니다.
   - 출처가 0개인데 "모른다" 응답이 아니면 실패로 판정합니다.
+  - 출처가 있는데 `[n]` 인용이 하나도 없으면("모른다" 응답 제외) 실패로 판정합니다. 코드 블록 안의 `[0]` 같은 인덱스는 인용으로 보지 않습니다.
   - 웹 보완 단계(`phase="web"`)에서는 웹 출처가 1개 이상인지도 확인합니다. 검색 결과가 없으면 "웹에서도 찾지 못했다"는 응답만 허용합니다.
   - 실패하면 피드백 메시지를 붙여 `agent`로 1회 재시도합니다.
   - 재시도까지 실패하면 경고 배지를 단 답변을 내보냅니다.
@@ -329,6 +332,7 @@ rich  python-dotenv  pytest  pytest-asyncio
 pip install -r requirements.txt
 python -m src.observability                                 # Langfuse Cloud 접속 확인 (테스트 트레이스 1건)
 python -m src.agent "질문"                                   # 에이전트 단독 실행 (실제 Bedrock·도구, 트레이스 남김)
+python -m src.guards "질문"                                  # 입력 가드 단독 확인 (실제 가드 모델)
 python -m src.rag                                           # PDF 색인 (변경분만)
 python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
 npx @modelcontextprotocol/inspector .venv/Scripts/python.exe mcp_servers/code_server.py  # MCP Inspector (프로젝트 루트에서, venv 파이썬으로, Node 필요)
