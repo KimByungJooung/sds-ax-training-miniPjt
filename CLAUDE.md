@@ -73,7 +73,8 @@ mini-pjt/
 │   ├── guards.py              # 입력·출력 가드레일 로직
 │   ├── graph.py               # StateGraph 정의·컴파일
 │   ├── sources.py             # 출처 모델과 표시 형식
-│   └── observability.py       # Langfuse 핸들러 생성
+│   ├── redact.py              # 비밀값 마스킹 (출력 가드·Langfuse 전송 공용)
+│   └── observability.py       # Langfuse 트레이스·score (Tracer)
 ├── mcp_servers/
 │   └── code_server.py         # 실습코드 탐색 MCP 서버 (stdio)
 ├── tests/
@@ -81,7 +82,6 @@ mini-pjt/
 │   └── test_*.py
 ├── data/                      # 사용자 강의자료 PDF (gitignore)
 ├── .index/                    # Chroma 색인 + manifest.json (gitignore)
-├── docker/langfuse/           # Langfuse 셀프호스트용 docker-compose (선택)
 ├── config.toml                # 허용 도메인, 검색·청킹·제한 값
 ├── .env.example
 ├── requirements.txt
@@ -111,7 +111,7 @@ rich  python-dotenv  pytest  pytest-asyncio
   - `BEDROCK_GUARD_MODEL_ID`: 입력 가드용 모델. 현재 답변용과 같은 Sonnet 4.5. 속도·비용을 줄이려면 Haiku 4.5(`us.anthropic.claude-haiku-4-5-20251001-v1:0`)로 바꿀 수 있음
   - 모델 ID는 추측하지 않습니다. AWS 콘솔(Bedrock > Inference profiles) 또는 `aws bedrock list-inference-profiles`로 확인한 값을 씁니다. 비어 있으면 시작 시 안내하고 종료합니다.
   - `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`
-  - `LANGFUSE_HOST`: 셀프호스트면 `http://localhost:3000`, 클라우드면 클라우드 주소
+  - `LANGFUSE_HOST`: Langfuse Cloud 주소(EU `https://cloud.langfuse.com`, US `https://us.cloud.langfuse.com`). 셀프호스트면 `http://localhost:3000`
 - **`config.toml`**:
   - `allowed_domains`: 웹 검색 허용 도메인
   - `top_k`: 기본 6
@@ -210,7 +210,7 @@ rich  python-dotenv  pytest  pytest-asyncio
   - 재시도까지 실패하면 경고 배지를 단 답변을 내보냅니다.
   - **비밀값 차단**: 답변에 비밀값으로 보이는 문자열(예: `AKIA`로 시작하는 AWS 키, 40자 길이의 AWS 비밀 키 형태, `sk-`/`pk-lf-`/`sk-lf-`/`tvly-` 접두어 키, `-----BEGIN ... PRIVATE KEY-----`, `password=`·`secret=` 뒤의 값)가 있으면 `***`로 가리고, 재시도 없이 "권한·계정 정보는 답변할 수 없습니다"를 덧붙입니다.
 - 가드 결과는 Langfuse score로 기록합니다(`input_guard`, `output_guard`, `secret_redacted`).
-- **Langfuse 기록에도 비밀값이 남지 않게** 합니다. 트레이스에 보내기 전 같은 비밀값 마스킹 함수를 적용합니다(Langfuse의 마스킹 옵션 사용).
+- **Langfuse 기록에도 비밀값이 남지 않게** 합니다. 트레이스에 보내기 전 같은 비밀값 마스킹 함수(`src/redact.py`의 `redact`)를 적용합니다(Langfuse의 `mask=` 옵션에 `langfuse_mask` 전달).
 
 ### 5.8 `graph.py` (LangGraph)
 - **State(TypedDict)**: `messages`, `question`, `phase`(`"local"`/`"web"`), `web_available`, `sources`, `answer`, `guard`, `retries`
@@ -232,13 +232,15 @@ rich  python-dotenv  pytest  pytest-asyncio
 - 그래프 구조를 `graph.get_graph().draw_mermaid()`로 `docs/graph.md`에 출력해 둡니다.
 
 ### 5.9 `observability.py` (Observability / Trace)
-- Langfuse LangChain `CallbackHandler`를 만들어 `config={"callbacks": [handler], "configurable": {"thread_id": ...}}`로 그래프 실행에 전달합니다. 그래프 노드, 에이전트, LLM, 도구 호출이 하나의 트레이스로 묶입니다.
-- 트레이스 메타데이터: `session_id=thread_id`, 사용 모델, 웹 보완 여부 태그 `web_supplemented`/`local_only`
-- 가드레일 결과, 재시도 횟수, HITL 결정(보완/건너뜀)을 score나 메타데이터로 기록합니다.
-- **셀프호스트**:
-  - `docker/langfuse/`에 공식 docker-compose를 두고 `docker compose up -d`로 실행합니다.
-  - `http://localhost:3000`에서 프로젝트와 키를 발급합니다.
-- **클라우드**: `LANGFUSE_HOST`만 바꿉니다.
+- Langfuse Python SDK v5(OpenTelemetry 기반)를 씁니다. `Tracer`(앱당 1개)가 `Langfuse(..., mask=langfuse_mask)` 클라이언트를 들고, 그래프 실행마다 `with tracer.trace(name, session_id=thread_id, tags=..., input=...) as run:`으로 트레이스 하나를 엽니다.
+  - 내부: `start_as_current_observation`(루트) + `propagate_attributes(session_id, tags, metadata)` 안에서 `langfuse.langchain.CallbackHandler`를 만들어 `run.callbacks`로 줍니다.
+  - 그래프는 `config={"callbacks": run.callbacks, "configurable": {"thread_id": ...}}`로 실행합니다. 그래프 노드, 에이전트, LLM, 도구 호출이 그 트레이스 아래로 묶입니다.
+  - **질문 1건 = 트레이스 1개**: CLI가 질문 실행부터 HITL 재개(`Command(resume=...)`)까지 같은 `tracer.trace(...)` 안에서 실행해, 웹 보완 단계도 같은 트레이스에 들어갑니다.
+- 트레이스 메타데이터: `session_id=thread_id`, 사용 모델. 웹 보완 여부는 결정 뒤 `run.add_tags("web_supplemented" | "local_only")`로 태그를 더합니다(태그가 실린 짧은 이벤트 span을 남기고, Langfuse가 트레이스 단위로 합침).
+- 가드레일 결과, 재시도 횟수, HITL 결정(보완/건너뜀)은 `run.score(name, value)`로 기록합니다(bool → BOOLEAN, 숫자 → NUMERIC, 문자열 → CATEGORICAL).
+- 키가 없으면 `Tracer`는 아무것도 보내지 않는 no-op이 됩니다(테스트 모드).
+- 접속 확인: `python -m src.observability` (인증 확인 + 테스트 트레이스 1건 + 마스킹 확인)
+- **호스팅: Langfuse Cloud (무료 Hobby 플랜)**. `LANGFUSE_HOST`에 클라우드 주소(EU `https://cloud.langfuse.com`, US `https://us.cloud.langfuse.com`)를 넣습니다. 셀프호스트로 바꾸려면 공식 docker-compose로 띄우고 `LANGFUSE_HOST`만 바꿉니다.
 
 ### 5.10 `sources.py`
 - 출처 종류별 표시 형식은 다음과 같습니다.
@@ -322,7 +324,7 @@ rich  python-dotenv  pytest  pytest-asyncio
 
 ```bash
 pip install -r requirements.txt
-docker compose -f docker/langfuse/docker-compose.yml up -d   # Langfuse 셀프호스트 (선택)
+python -m src.observability                                 # Langfuse Cloud 접속 확인 (테스트 트레이스 1건)
 python -m src.rag                                           # PDF 색인 (변경분만)
 python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
 npx @modelcontextprotocol/inspector .venv/Scripts/python.exe mcp_servers/code_server.py  # MCP Inspector (프로젝트 루트에서, venv 파이썬으로, Node 필요)
