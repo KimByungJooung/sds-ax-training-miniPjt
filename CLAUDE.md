@@ -344,7 +344,7 @@ rich  python-dotenv  pytest  pytest-asyncio
 10. **실자료 검증**
     - 사용자와 테스트 질문 10개와 기대 출처를 정해 `tests/eval_questions.yaml`에 둡니다.
     - `python -m src.evaluate`(일부만: `python -m src.evaluate q05 g01`)로 실행합니다. 질문마다 Langfuse 트레이스(`eval:<id>`, 같은 session)와 `eval_pass` score를 남기고, 답변 전문은 `.eval/report-*.md`(gitignore)에 저장합니다.
-    - 판정: 차단 여부, "찾지 못했다" 응답, 기대 출처 일치(PDF 페이지 / 코드 줄 범위 겹침 / URL), 포함·제외 표현, 웹 출처, 출력 가드 통과. 판정 함수는 `tests/test_evaluate.py`로 단위 테스트합니다.
+    - 판정: 차단 여부, "찾지 못했다" 응답(첫 문단에서 밝혀야 하고, 뒤에 덧붙인 내용은 실제 출처를 인용해야 함), 기대 출처 일치(PDF 페이지 / 코드 줄 범위 겹침 / URL), 포함·제외 표현, 웹 출처, 출력 가드 통과. 판정 함수는 `tests/test_evaluate.py`로 단위 테스트합니다.
     - 질문을 하나씩 실행하며 Langfuse 트레이스와 함께 `docs/SERVICE.md`의 완성 기준을 점검합니다.
 
 ## 7. 명령어

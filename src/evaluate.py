@@ -7,7 +7,8 @@
 
 판정 항목 (해당하는 것만):
     refused       입력 가드 차단 여부가 기대와 같은가
-    not_found     "찾지 못했다"로 답했는가
+    not_found     첫 문단에서 "찾지 못했다"고 밝혔는가
+    not_found_grounded  그 뒤에 덧붙인 내용이 있으면 실제 출처를 인용했는가
     sources       기대 출처가 최종 출처에 있는가 (any/all)
     must_include  답변에 꼭 있어야 할 표현
     must_not      답변에 없어야 할 표현
@@ -129,6 +130,34 @@ class CaseResult:
         return self.error is None and all(self.checks.values())
 
 
+def judge_not_found(answer: str, sources: list[dict]) -> tuple[dict[str, bool], list[str]]:
+    """"찾지 못했다" 응답을 엄격하게 판정한다.
+
+    - not_found: 첫 문단에서 "찾지 못했다"고 밝혔는가 (끝에 덧붙인 문구는 인정하지 않음)
+    - not_found_grounded: 그 뒤에 덧붙인 내용이 있으면, 실제 출처를 [n]으로 인용했는가
+      (관련 내용을 출처와 함께 소개하는 것은 괜찮지만, 근거 없이 지어낸 설명은 실패)
+    지어낸 구체적 절차(예: kubectl 명령)는 케이스의 must_not_include로 따로 잡는다.
+    """
+    from src.sources import find_citations
+
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", answer.strip()) if p.strip()]
+    lead = paragraphs[0] if paragraphs else ""
+    rest = "\n\n".join(paragraphs[1:])
+    checks = {"not_found": is_not_found(lead, "local") or is_not_found(lead, "web")}
+    notes = []
+    if not checks["not_found"]:
+        if is_not_found(answer, "local") or is_not_found(answer, "web"):
+            notes.append("'찾지 못했다'가 첫 문단이 아닌 곳에 있음")
+        else:
+            notes.append("'찾지 못했다' 응답이 아님")
+    if rest:
+        cited = [n for n in find_citations(rest) if 1 <= n <= len(sources)]
+        checks["not_found_grounded"] = bool(cited)
+        if not cited:
+            notes.append(f"'찾지 못했다' 뒤에 출처 없는 내용 {len(rest)}자")
+    return checks, notes
+
+
 def judge(case: Case, state: dict) -> CaseResult:
     """그래프 최종 상태를 기대값과 비교한다 (순수 함수)."""
     exp = case.expect
@@ -143,7 +172,9 @@ def judge(case: Case, state: dict) -> CaseResult:
         return result
 
     if exp.get("not_found"):
-        result.checks["not_found"] = is_not_found(answer, "local") or is_not_found(answer, "web")
+        checks, notes = judge_not_found(answer, result.sources)
+        result.checks.update(checks)
+        result.notes.extend(notes)
 
     expected_sources = exp.get("sources") or []
     if expected_sources:

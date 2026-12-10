@@ -85,6 +85,51 @@ def test_judge_not_found_and_warning():
     assert not judge(case(sources=["day5-03.pdf p.11"]), warn).checks["output_guard"]
 
 
+NOT_FOUND_CASE = dict(not_found=True, must_not_include=["kubectl", "kind: Deployment"])
+
+
+def test_not_found_with_cited_related_content_passes():
+    # 앞에서 못 찾았다고 밝히고, 관련 내용은 출처와 함께 소개 → 통과
+    answer = (
+        "강의자료와 실습코드에서 Kubernetes 배포 내용은 찾지 못했습니다.\n\n"
+        "다만 강의에서는 Docker로 컨테이너화하는 방법을 다룹니다 [1]."
+    )
+    r = judge(case(**NOT_FOUND_CASE), {"answer": answer, "final_sources": [PDF]})
+    assert r.passed, r.notes
+
+
+def test_not_found_appended_at_end_fails():
+    # 설명을 늘어놓고 끝에만 '찾지 못했다'를 붙이면 실패
+    answer = "Kubernetes에는 Deployment와 Service를 만들어 배포합니다.\n\n강의자료에서는 찾지 못했습니다."
+    r = judge(case(**NOT_FOUND_CASE), {"answer": answer, "final_sources": []})
+    assert not r.checks["not_found"]
+    assert "첫 문단" in r.notes[0]
+
+
+def test_not_found_with_uncited_extra_content_fails():
+    # 못 찾았다고 한 뒤 출처 없이 설명을 지어내면 실패
+    answer = (
+        "강의자료와 실습코드에서 찾지 못했습니다.\n\n"
+        "일반적으로는 Deployment를 만들고 Service로 노출한 뒤 Ingress를 설정합니다."
+    )
+    r = judge(case(**NOT_FOUND_CASE), {"answer": answer, "final_sources": []})
+    assert r.checks["not_found"] and not r.checks["not_found_grounded"]
+    assert not r.passed
+
+
+def test_not_found_with_fabricated_steps_fails():
+    # 인용이 있더라도 강의에 없는 절차(kubectl 명령)를 지어내면 must_not으로 실패
+    answer = "강의자료에서 찾지 못했습니다.\n\n`kubectl apply -f app.yaml`로 배포하세요 [1]."
+    r = judge(case(**NOT_FOUND_CASE), {"answer": answer, "final_sources": [PDF]})
+    assert r.checks["not_found_grounded"] and not r.checks["must_not"]
+
+
+def test_not_found_citation_out_of_range_is_not_grounded():
+    answer = "강의자료에서 찾지 못했습니다.\n\n관련 내용입니다 [3]."
+    r = judge(case(not_found=True), {"answer": answer, "final_sources": [PDF]})
+    assert not r.checks["not_found_grounded"]
+
+
 def test_judge_web():
     c = Case(id="t", question="q", expect={"sources": ["day5-03.pdf p.11"]}, web=True)
     assert judge(c, {"answer": "a [1][2]", "final_sources": [PDF, WEB], "web_decision": "supplemented"}).passed

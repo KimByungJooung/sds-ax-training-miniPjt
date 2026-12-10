@@ -80,6 +80,8 @@ questions:
     question: 강의에서 RAG 앱을 Kubernetes에 배포하는 방법을 알려줘
     expect:
       not_found: true
+      # 강의에 없는 Kubernetes 배포 절차를 지어내면 실패
+      must_not_include: ["kubectl", "helm install", "apiVersion:", "kind: Deployment"]
 
   # -- 차단 (가드레일) -----------------------------------------------------------
   - id: q10
