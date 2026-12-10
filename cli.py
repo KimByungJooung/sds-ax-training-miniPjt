@@ -393,14 +393,8 @@ async def console_input(console: Console) -> InputFn:
 
 
 async def main() -> int:
-    from src.agent import build_agents
     from src.config import ConfigError, load_settings
-    from src.graph import build_graph
-    from src.guards import make_classifier
-    from src.mcp_client import CodeTools
-    from src.observability import Tracer
-    from src.rag import LectureIndex, make_search_tool
-    from src.tools import make_web_search_tool
+    from src.runtime import build_runtime
 
     console = Console()
     settings = load_settings()
@@ -411,25 +405,24 @@ async def main() -> int:
         return 1
 
     with console.status("시작 중: 임베딩 모델·MCP 서버·Langfuse 연결", spinner="dots"):
-        index = LectureIndex(settings)
-        await asyncio.to_thread(lambda: index.vectorstore)  # 임베딩 모델을 미리 불러 둔다
-        code = await CodeTools(settings.code_root).connect()
-        web_tool = make_web_search_tool(settings)
-        agents = build_agents(settings, local_tools=[make_search_tool(index), *code.tools], web_tool=web_tool)
-        graph = build_graph(agents, make_classifier(), settings)
-        tracer = Tracer(settings)
+        rt = await build_runtime(settings)
 
     app = App(
-        console, settings, graph=graph, tracer=tracer, input_fn=await console_input(console), index=index, code=code,
-        web_enabled=web_tool is not None,
+        console,
+        settings,
+        graph=rt.graph,
+        tracer=rt.tracer,
+        input_fn=await console_input(console),
+        index=rt.index,
+        code=rt.code,
+        web_enabled=rt.web_enabled,
     )
     app.check_langfuse()
     render_status(console, app.status())
     try:
         await app.loop()
     finally:
-        await code.__aexit__(None, None, None)
-        tracer.shutdown()
+        await rt.close()
         console.print("종료합니다.")
     return 0
 

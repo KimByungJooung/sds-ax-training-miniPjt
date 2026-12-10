@@ -11,3 +11,6 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+# 실자료 평가 보고서 (강의 내용 포함)
+.eval/

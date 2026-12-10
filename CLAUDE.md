@@ -74,6 +74,8 @@ mini-pjt/
 │   ├── graph.py               # StateGraph 정의·컴파일
 │   ├── sources.py             # 출처 모델과 표시 형식
 │   ├── redact.py              # 비밀값 마스킹 (출력 가드·Langfuse 전송 공용)
+│   ├── runtime.py             # 실제 의존성 조립 (CLI·평가 공용)
+│   ├── evaluate.py            # 실자료 평가 (tests/eval_questions.yaml 실행·판정)
 │   └── observability.py       # Langfuse 트레이스·score (Tracer)
 ├── mcp_servers/
 │   └── code_server.py         # 실습코드 탐색 MCP 서버 (stdio)
@@ -333,6 +335,8 @@ rich  python-dotenv  pytest  pytest-asyncio
    - 확인: VS Code 터미널에서 `python cli.py`로 답변 → 웹 검색 보완 흐름까지 직접 확인합니다.
 10. **실자료 검증**
     - 사용자와 테스트 질문 10개와 기대 출처를 정해 `tests/eval_questions.yaml`에 둡니다.
+    - `python -m src.evaluate`(일부만: `python -m src.evaluate q05 g01`)로 실행합니다. 질문마다 Langfuse 트레이스(`eval:<id>`, 같은 session)와 `eval_pass` score를 남기고, 답변 전문은 `.eval/report-*.md`(gitignore)에 저장합니다.
+    - 판정: 차단 여부, "찾지 못했다" 응답, 기대 출처 일치(PDF 페이지 / 코드 줄 범위 겹침 / URL), 포함·제외 표현, 웹 출처, 출력 가드 통과. 판정 함수는 `tests/test_evaluate.py`로 단위 테스트합니다.
     - 질문을 하나씩 실행하며 Langfuse 트레이스와 함께 `docs/SERVICE.md`의 완성 기준을 점검합니다.
 
 ## 7. 명령어
@@ -342,6 +346,7 @@ pip install -r requirements.txt
 python -m src.observability                                 # Langfuse Cloud 접속 확인 (테스트 트레이스 1건)
 python -m src.agent "질문"                                   # 에이전트 단독 실행 (실제 Bedrock·도구, 트레이스 남김)
 python -m src.guards "질문"                                  # 입력 가드 단독 확인 (실제 가드 모델)
+python -m src.evaluate                                      # 실자료 평가 (실제 Bedrock·Tavily 호출, 비용 발생)
 python -m src.rag                                           # PDF 색인 (변경분만)
 python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
 npx @modelcontextprotocol/inspector .venv/Scripts/python.exe mcp_servers/code_server.py  # MCP Inspector (프로젝트 루트에서, venv 파이썬으로, Node 필요)
