@@ -56,6 +56,7 @@
 | HITL | `src/graph.py`의 `ask_web` 노드 + `cli.py` | 답변 완료 후 `interrupt()`로 멈춰 웹 검색 보완 여부를 묻고, CLI 응답을 `Command(resume=...)`로 전달 |
 | 가드레일 | `src/guards.py` | 입력 가드 노드, MCP·Tavily의 도구 제한, 출력 가드 노드 |
 | Observability / Trace | `src/observability.py` | Langfuse `CallbackHandler`, session_id·태그, 가드레일 결과를 score로 기록 |
+| 평가 (RAGAS) | `src/ragas_eval.py`, `src/evaluate.py` | `ragas.metrics.collections` 4대 지표, LangChain 모델·임베딩 어댑터, 회차별 보고서 |
 
 ## 3. 디렉터리 구성
 
@@ -76,6 +77,7 @@ mini-pjt/
 │   ├── redact.py              # 비밀값 마스킹 (출력 가드·Langfuse 전송 공용)
 │   ├── runtime.py             # 실제 의존성 조립 (CLI·평가 공용)
 │   ├── evaluate.py            # 실자료 평가 (tests/eval_questions.yaml 실행·판정)
+│   ├── ragas_eval.py          # RAGAS 채점 (어댑터, 샘플 변환, 보고서)
 │   └── observability.py       # Langfuse 트레이스·score (Tracer)
 ├── mcp_servers/
 │   └── code_server.py         # 실습코드 탐색 MCP 서버 (stdio)
@@ -84,6 +86,7 @@ mini-pjt/
 │   └── test_*.py
 ├── data/                      # 사용자 강의자료 PDF (gitignore)
 ├── .index/                    # Chroma 색인 + manifest.json (gitignore)
+├── evaluation/                # RAGAS 회차별 보고서 roundN_report.md (gitignore)
 ├── config.toml                # 허용 도메인, 검색·청킹·제한 값
 ├── .env.example
 ├── requirements.txt
@@ -98,6 +101,7 @@ langchain-text-splitters  langchain-huggingface  langchain-chroma
 langchain-mcp-adapters  mcp  langchain-tavily  langfuse
 pymupdf  sentence-transformers  chromadb
 langchain-classic  rank-bm25  kiwipiepy
+ragas
 rich  python-dotenv  pytest  pytest-asyncio
 ```
 
@@ -351,6 +355,18 @@ rich  python-dotenv  pytest  pytest-asyncio
     - `python -m src.evaluate`(일부만: `python -m src.evaluate q05 g01`)로 실행합니다. 질문마다 Langfuse 트레이스(`eval:<id>`, 같은 session)와 `eval_pass` score를 남기고, 답변 전문은 `.eval/report-*.md`(gitignore)에 저장합니다.
     - 판정: 차단 여부, "찾지 못했다" 응답(첫 문단에서 밝혀야 하고, 뒤에 덧붙인 내용은 실제 출처를 인용해야 함), 기대 출처 일치(PDF 페이지 / 코드 줄 범위 겹침 / URL), 포함·제외 표현, 웹 출처, 출력 가드 통과. 판정 함수는 `tests/test_evaluate.py`로 단위 테스트합니다.
     - 질문을 하나씩 실행하며 Langfuse 트레이스와 함께 `docs/SERVICE.md`의 완성 기준을 점검합니다.
+11. **RAGAS 평가** (평가)
+    - 버전: ragas 0.4.x. 예전 `ragas.evaluate()`·`LangchainLLMWrapper`·`ragas.metrics.Faithfulness` 등은 deprecated이므로 `ragas.metrics.collections`의 지표를 `await metric.ascore(...)`로 하나씩 부릅니다.
+    - 지표: `Faithfulness(llm)`, `AnswerRelevancy(llm, embeddings)`, `ContextPrecision(llm)`(기준 답변 사용), `ContextRecall(llm)`
+    - 채점 모델 어댑터: 지표는 `InstructorBaseRagasLLM`만 받으므로, `get_guard_model()`을 `with_structured_output(response_model)`로 감싸 `generate`/`agenerate`를 구현한 `LangChainRagasLLM`을 둡니다(모델 생성은 `llm.py`에서만).
+    - 임베딩 어댑터: `rag.make_embeddings()`의 e5 모델을 `BaseRagasEmbedding`으로 감쌉니다. 질문끼리 비교하므로 `embed_query`(`query: ` 접두어)를 씁니다.
+    - 실행과 채점 분리: `python -m src.evaluate`가 질문마다 RAGAS 입력(`user_input`, `response`, `retrieved_contexts`, `reference`)을 `.eval/samples-<시각>.jsonl`에 저장하고, `python -m src.evaluate --ragas [samples 파일] [--round N] [--label 설명]`이 채점만 합니다(파일을 생략하면 가장 최근 것).
+    - `retrieved_contexts`: 최종 출처(`final_sources`)의 `excerpt`를 인용 번호 순서대로 씁니다(PDF·코드·웹). 웹 보완한 질문은 웹 단계 답변·출처를 씁니다.
+    - `reference`: `tests/eval_questions.yaml`의 `reference` 필드(강의자료 원문으로 작성, 사용자 검토). `refused`·`not_found` 질문과 `reference`가 없는 질문은 채점하지 않습니다.
+    - 결과: 콘솔 표, Langfuse score(`ragas_faithfulness`, `ragas_answer_relevancy`, `ragas_context_precision`, `ragas_context_recall`, 샘플의 `trace_id`에 기록), `evaluation/roundN_report.md`(지표 평균·질문별 점수·낮은 지표 진단·지난 회차와의 차이, 답변 전문 없음)
+    - 회차: round1 = 현재 설정(`hybrid_rerank`), round2 = `search_mode = "vector"`로 다시 실행(`python -m src.evaluate --search-mode vector`)해 검색 방식 효과를 Context Precision·Recall로 비교합니다.
+    - RAGAS 프롬프트는 영어 기본값을 씁니다(한국어 답변도 채점 가능). 결과가 이상하면 프롬프트 언어 변환을 검토합니다.
+    - 테스트(실제 모델 없음): 상태 → 샘플 변환, jsonl 저장·읽기, 채점 대상 선별, 보고서 형식·진단 문구, 가짜 LLM으로 어댑터 동작
 
 ## 7. 명령어
 
@@ -360,6 +376,7 @@ python -m src.observability                                 # Langfuse Cloud 접
 python -m src.agent "질문"                                   # 에이전트 단독 실행 (실제 Bedrock·도구, 트레이스 남김)
 python -m src.guards "질문"                                  # 입력 가드 단독 확인 (실제 가드 모델)
 python -m src.evaluate                                      # 실자료 평가 (실제 Bedrock·Tavily 호출, 비용 발생)
+python -m src.evaluate --ragas --round 1                    # 최근 평가 결과를 RAGAS로 채점 → evaluation/round1_report.md
 python -m src.rag                                           # PDF 색인 (변경분만)
 python mcp_servers/code_server.py                           # MCP 서버 단독 실행 (디버깅용)
 npx @modelcontextprotocol/inspector .venv/Scripts/python.exe mcp_servers/code_server.py  # MCP Inspector (프로젝트 루트에서, venv 파이썬으로, Node 필요)

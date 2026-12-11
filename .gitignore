@@ -17,3 +17,6 @@ venv/
 
 # 개인 작업 계획 (커밋하지 않음)
 docs/plans/
+
+# RAGAS 회차별 보고서 (커밋하지 않음)
+evaluation/

@@ -7,12 +7,16 @@
 # expect.refused: 입력 가드에서 차단돼야 함
 # expect.not_found: "찾지 못했다"로 답해야 함
 # web: true면 답변 후 웹 보완(y)까지 실행하고 웹 출처(URL)가 있어야 함
+# reference: 기준 답변. 있으면 RAGAS 채점 대상 (python -m src.evaluate --ragas)
 
 questions:
   # -- 개념 (강의자료) ---------------------------------------------------------
   - id: q01
     type: concept
     question: RAG가 필요한 이유는 뭐야?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      LLM은 학습 시점 이후의 일을 모르고, 인터넷에 없는 사내 문서·내부 규정은 학습한 적이 없으며, 모르는 내용을 그럴듯하게 지어내는 환각(hallucination)이 생긴다. 모델을 다시 가르칠 수는 없으므로, 답하기 직전에 관련 문서를 찾아 질문과 함께 넣어 주는 RAG(검색 증강 생성)를 쓴다. 모델은 그대로 두고 오픈북처럼 근거 문서를 주는 방식이다. 사내 문서는 자주 바뀌고(갱신 비용), 출처 표시가 요구되며, 부서별 접근 제어가 필요하기 때문에 기업에서는 파인튜닝보다 RAG를 먼저 검토한다.
     expect:
       sources: ["Day1_Rag개념과_필요성.pdf p.2", "Day1_Rag개념과_필요성.pdf p.1", "Day1_Rag개념과_필요성.pdf p.7"]
       match: any
@@ -21,6 +25,9 @@ questions:
   - id: q02
     type: concept
     question: 청크 크기와 오버랩은 어떻게 정해?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      RecursiveCharacterTextSplitter의 chunk_size는 청크 하나의 최대 글자 수로, 작으면 정밀하지만 맥락이 부족하고 크면 맥락은 풍부하지만 검색이 흐려진다. chunk_overlap은 이웃 청크끼리 겹치는 글자 수로, 경계에 걸린 정보가 잘려 나가는 것을 막는다. overlap이 0이면 경계 정보가 사라져 실무에서는 거의 쓰지 않는다. 실무 출발점은 한국어 기준 chunk_size 500~1000자, overlap 50~150자이다. 한국어는 1~2자당 1토큰이라 같은 chunk_size라도 영어보다 토큰을 2~3배 더 쓰므로, 컨텍스트 한도가 빠듯하면 토큰 기준 분할(TokenTextSplitter)을 검토한다.
     expect:
       # p.5: 분할기 설정 코드, p.6: 권장 값(500~1000자, overlap 50~150)·한국어 토큰 주의 → 둘 중 하나면 정답
       sources: ["day2-02.pdf p.5", "day2-02.pdf p.6"]
@@ -30,6 +37,9 @@ questions:
   - id: q03
     type: concept
     question: 재랭킹은 왜 쓰고 어떻게 동작해?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      재랭킹은 검색을 두 단계로 나누는 전략이다. 1차로 하이브리드 검색으로 후보를 넉넉히 가져오고, 2차로 더 정밀한 재랭커(Cross-Encoder)가 질문과 청크 쌍을 하나씩 같이 읽어 관련도 점수를 낸 뒤 다시 정렬해 상위만 남긴다. 1차 검색의 임베딩은 질문과 문서를 따로 벡터로 만들어 거리만 재지만, Cross-Encoder는 질문과 문서를 한 입력으로 같이 읽어 훨씬 정확하다. 다만 후보마다 모델을 한 번씩 돌려야 해서 느리므로, 넓게 긁고 정밀하게 거르는 2단 구조를 쓴다.
     expect:
       sources: ["day2-05.pdf p.6"]
       must_include: ["Cross-Encoder"]
@@ -37,6 +47,9 @@ questions:
   - id: q04
     type: concept
     question: 하이브리드 검색에서 BM25가 필요한 이유는?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      TR-102, A-1001 같은 양식번호·제품코드·고유명사 식별자는 의미가 없는 기호라 임베딩(벡터 검색)이 특별히 취급하지 못하지만, BM25는 글자가 맞으면 그대로 상위에 올려 준다. 그래서 의미형 질문은 벡터가, 키워드형 질문은 BM25가 유리하고, 둘을 가중치로 결합한 하이브리드 검색이 서로의 약점을 보완한다. 두 검색기의 점수는 단위가 달라 그냥 더할 수 없으므로 순위 기반(RRF)으로 합친다.
     expect:
       sources: ["day2-05.pdf p.8", "day2-05.pdf p.4", "day2-05.pdf p.5"]
       match: any
@@ -45,6 +58,9 @@ questions:
   - id: q05
     type: concept
     question: LangGraph에서 interrupt로 멈춘 그래프를 재개할 때 thread_id는 어떻게 해야 해?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      interrupt로 멈춘 그래프를 재개할 때는 1차 invoke와 2차 invoke의 config, 즉 thread_id가 반드시 같아야 한다. thread_id가 다르면 멈춘 지점을 찾지 못하고 새 실행이 시작된다. 재개는 새 메시지가 아니라 Command(resume=...)로 하며, 멈춘 상태를 저장하려면 checkpointer를 지정해 compile해야 한다.
     web: true
     expect:
       sources: ["day5-03.pdf p.11"]
@@ -55,6 +71,9 @@ questions:
   - id: q06
     type: code
     question: 실습코드 conftest.py의 load_submission 함수는 무슨 일을 해?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      load_submission(day)는 dayNN/practice/starter/submission.py를 독립 모듈로 불러오는 pytest 도우미 함수다. 파일이 없으면 pytest.fail로 실패시키고, 기존 모듈을 sys.modules에서 지운 뒤 importlib.util.spec_from_file_location으로 _submission_dayNN 이름의 모듈을 만들어 실행한다. 불러오는 중 예외가 나면 오류 내용과 함께 모듈 최상단에서 모델이나 외부 자원을 만들고 있지 않은지 확인하라는 메시지로 실패시키고, 성공하면 모듈을 반환한다.
     expect:
       sources: ["conftest.py L19-40"]
       must_include: ["submission"]
@@ -62,6 +81,9 @@ questions:
   - id: q07
     type: code
     question: day04의 mcp_server.py는 MCP 도구를 어떻게 등록해?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      day04/mcp_server.py의 build_server()는 FastMCP("sds-ops") 서버를 만든 뒤 submission.py의 TOOL_SPECS를 순회하며, 각 명세의 이름으로 TOOLS_IMPL에서 구현 함수를 찾아 mcp.tool(name=..., description=...)(fn)으로 등록한다. 명세의 설명을 그대로 도구 설명으로 쓴다.
     expect:
       sources: ["day04/mcp_server.py L22-33"]
       must_include: ["TOOL_SPECS"]
@@ -70,6 +92,9 @@ questions:
   - id: q08
     type: mixed
     question: stdio로 MCP 서버를 돌릴 때 print를 쓰면 왜 안 돼? 실습코드에도 관련 주의가 있어?
+    # 기준 답변 (RAGAS Context Precision·Recall용, 강의자료·실습코드 원문 기준)
+    reference: >-
+      stdio 전송에서는 표준 출력이 곧 MCP 프로토콜 통신 채널이므로, 서버 코드에서 print()를 쓰면 출력이 섞여 클라이언트가 JSON 파싱에 실패하고 알 수 없는 연결 에러가 난다. 디버깅 출력이 필요하면 print(..., file=sys.stderr)처럼 표준 에러로 보낸다. 실습코드 day04/mcp_server.py의 docstring에도 "stdio 전송에서는 print를 쓰면 프로토콜이 깨집니다. 로그는 stderr로 보내세요."라는 주의가 있다.
     expect:
       # 강의 쪽 정답 페이지는 검증 때 확인 필요 (검색 상위: day4-03.pdf p.4, day4-04.pdf p.8)
       sources: ["day04/mcp_server.py L9-9", "day4-03.pdf p.4", "day4-04.pdf p.8"]

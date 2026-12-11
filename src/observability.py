@@ -173,6 +173,10 @@ class Tracer:
                 )
                 yield run
 
+    def score_trace(self, trace_id: str, name: str, value: float | str | bool, comment: str | None = None) -> None:
+        """이미 끝난 트레이스에 score를 단다 (예: 나중에 계산한 RAGAS 점수를 평가 트레이스에 기록)."""
+        TraceRun(trace_id=trace_id, _client=self.client).score(name, value, comment)
+
     def _trace_url(self, trace_id: str | None) -> str | None:
         try:
             return self.client.get_trace_url(trace_id=trace_id)

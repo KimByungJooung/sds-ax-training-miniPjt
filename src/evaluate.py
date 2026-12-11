@@ -16,7 +16,13 @@
     output_guard  출력 가드를 통과했는가 (경고 배지 없음)
     citation      인용 정확성 검사(가드 모델)를 통과했는가 (검사를 실행한 경우만)
 
-결과: 콘솔 표 + .eval/report-<시각>.md (답변 전문, gitignore) + Langfuse score `eval_pass`.
+결과: 콘솔 표 + .eval/report-<시각>.md (답변 전문, gitignore) + Langfuse score `eval_pass`
+      + .eval/samples-<시각>.jsonl (RAGAS 입력, `--ragas`로 채점).
+
+RAGAS 채점 (src/ragas_eval.py):
+    python -m src.evaluate --ragas --round 1                     # 가장 최근 samples 파일
+    python -m src.evaluate --ragas .eval/samples-....jsonl --round 2 --label "벡터 검색만"
+    python -m src.evaluate --search-mode vector                  # 검색 방식만 바꿔 실행 (round 비교용)
 실제 Bedrock·Tavily를 호출하므로 비용이 든다. pytest에서는 판정 함수만 테스트한다.
 """
 
@@ -54,6 +60,7 @@ class Case:
     expect: dict
     type: str = ""
     web: bool = False
+    reference: str = ""  # 기준 답변 (RAGAS 채점용)
 
 
 def load_cases(path: Path = QUESTIONS_FILE) -> list[Case]:
@@ -68,6 +75,7 @@ def load_cases(path: Path = QUESTIONS_FILE) -> list[Case]:
                     expect=item.get("expect", {}) or {},
                     type=item.get("type", default_type),
                     web=bool(item.get("web", False)),
+                    reference=(item.get("reference") or "").strip(),
                 )
             )
     return cases
@@ -125,6 +133,7 @@ class CaseResult:
     seconds: float = 0.0
     trace: str | None = None
     error: str | None = None
+    sample: dict | None = None  # RAGAS 입력 (src.ragas_eval.to_sample)
 
     @property
     def passed(self) -> bool:
@@ -225,7 +234,10 @@ async def run_case(rt: Any, case: Case, session_id: str) -> CaseResult:
 
     from src.graph import new_question, report_to_trace
 
+    from src.ragas_eval import to_sample
+
     started = time.perf_counter()
+    state: dict = {}
     thread = {"configurable": {"thread_id": f"{session_id}-{case.id}"}}
     with rt.tracer.trace(
         f"eval:{case.id}",
@@ -245,6 +257,16 @@ async def run_case(rt: Any, case: Case, session_id: str) -> CaseResult:
             result = CaseResult(case, error=f"{type(e).__name__}: {e}")
         run.score("eval_pass", result.passed, comment="; ".join(result.notes) or None)
         result.trace = run.url or run.trace_id
+        result.sample = to_sample(
+            case.id,
+            case.question,
+            case.expect,
+            case.reference,
+            state,
+            eval_pass=result.passed,
+            trace_id=run.trace_id,
+            search_mode=rt.settings.search_mode,
+        )
     result.seconds = time.perf_counter() - started
     return result
 
@@ -418,7 +440,7 @@ def run_retrieval(
     return 0
 
 
-async def _main(ids: list[str]) -> int:
+async def _main(ids: list[str], search_mode: str | None = None) -> int:
     from rich.console import Console
     from rich.table import Table
 
@@ -428,6 +450,11 @@ async def _main(ids: list[str]) -> int:
     console = Console()
     settings = load_settings()
     settings.require_bedrock()
+    if search_mode:
+        import dataclasses
+
+        settings = dataclasses.replace(settings, search_mode=search_mode)
+        console.print(f"검색 방식: {search_mode} (config.toml 대신)")
     cases = [c for c in load_cases() if not ids or c.id in ids]
     session_id = f"eval-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
 
@@ -451,8 +478,14 @@ async def _main(ids: list[str]) -> int:
         checks = " ".join(f"{k}{'✅' if v else '❌'}" for k, v in r.checks.items())
         table.add_row(r.case.id, r.case.type, "통과" if r.passed else "실패", checks or (r.error or ""))
     console.print(table)
-    report = write_report(results, REPORT_DIR / f"report-{datetime.now():%Y%m%d-%H%M%S}.md")
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    report = write_report(results, REPORT_DIR / f"report-{stamp}.md")
     console.print(f"상세 보고서: {report}")
+    from src.ragas_eval import save_samples
+
+    samples = save_samples([r.sample for r in results if r.sample], REPORT_DIR / f"samples-{stamp}.jsonl")
+    n = sum(1 for r in results if r.sample and r.sample["ragas"])
+    console.print(f"RAGAS 입력: {samples} (채점 대상 {n}개) → python -m src.evaluate --ragas --round N")
     return 0 if all(r.passed for r in results) else 1
 
 
@@ -468,4 +501,25 @@ if __name__ == "__main__":
         p.add_argument("--max-length", type=int, default=None, help="재랭커 최대 토큰 수 (기본: config.toml)")
         a = p.parse_args(args[1:])
         sys.exit(run_retrieval(a.modes.split(","), a.reranker, a.candidates, a.max_length))
-    sys.exit(asyncio.run(_main(args)))
+    if args and args[0] == "--ragas":
+        import argparse
+
+        from src.ragas_eval import latest_samples_file, run_ragas
+
+        p = argparse.ArgumentParser(prog="python -m src.evaluate --ragas")
+        p.add_argument("samples", nargs="?", default=None, help="samples jsonl (기본: .eval/의 가장 최근 파일)")
+        p.add_argument("--round", type=int, required=True, help="회차 번호 → evaluation/roundN_report.md")
+        p.add_argument("--label", default="", help="회차 설명 (예: '벡터 검색만')")
+        a = p.parse_args(args[1:])
+        path = Path(a.samples) if a.samples else latest_samples_file()
+        if path is None or not path.exists():
+            print("samples 파일이 없습니다. 먼저 python -m src.evaluate 를 실행하세요.")
+            sys.exit(1)
+        sys.exit(asyncio.run(run_ragas(path, a.round, a.label)))
+    import argparse
+
+    p = argparse.ArgumentParser(prog="python -m src.evaluate")
+    p.add_argument("ids", nargs="*", help="일부 질문만 (예: q05 g01)")
+    p.add_argument("--search-mode", choices=["vector", "hybrid", "hybrid_rerank"], default=None)
+    a = p.parse_args(args)
+    sys.exit(asyncio.run(_main(a.ids, a.search_mode)))

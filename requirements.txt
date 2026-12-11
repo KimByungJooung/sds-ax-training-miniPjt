@@ -20,6 +20,9 @@ chromadb
 rank-bm25                  # BM25Retriever
 kiwipiepy                  # 한국어 형태소 분석 (BM25 토크나이저)
 
+# 평가
+ragas                      # RAGAS 4대 지표 (0.4.x, ragas.metrics.collections)
+
 # MCP 서버
 mcp
 
