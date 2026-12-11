@@ -96,7 +96,7 @@ async def test_retry_once_then_pass(settings):
     # 재시도 때 모델은 이전 도구 결과와 피드백을 함께 봤다
     last_input = model.seen[-1]
     assert any("[인용 번호]" in str(m.content) for m in last_input)
-    assert "[출력 검사 실패]" in last_input[-1].content
+    assert "[자동 출력 검사 결과" in last_input[-1].content
 
 
 async def test_retry_exhausted_warns(settings):
@@ -288,7 +288,7 @@ async def test_citation_wrong_retries_then_passes(settings):
     result = await graph.ainvoke(new_question("청크?", web_available=False), config)
     assert result["retries"] == 1 and result["output_ok"] and not result["warning"]
     feedback = model.seen[-1][-1].content
-    assert "[출력 검사 실패]" in feedback and "출처 내용과 맞지 않습니다" in feedback and "[2]이 맞는지" in feedback
+    assert "[자동 출력 검사 결과" in feedback and "사용자가 보낸 것이 아니라" in feedback and "출처 내용과 맞지 않습니다" in feedback and "[2]이 맞는지" in feedback
 
 
 async def test_citation_still_wrong_warns(settings):

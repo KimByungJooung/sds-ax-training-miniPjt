@@ -143,7 +143,19 @@ def test_output_out_of_range_citation():
     r = check_output("근거 [1], [3]", PDF)
     assert not r.ok
     assert "[3]" in r.problems[0]
-    assert "[출력 검사 실패]" in r.feedback
+    assert "[자동 출력 검사 결과" in r.feedback
+
+
+def test_feedback_says_it_is_internal_not_from_user():
+    """재시도 피드백은 HumanMessage로 들어가므로, 사용자의 지적이 아니라는 점과 수정 사실을 언급하지 말라는 지시가 있어야 한다.
+
+    (실제 사례: 모델이 "지적해주신 오류를 확인했습니다. 해당 문장을 수정하여…"로 답변을 시작함)
+    """
+    fb = check_output("근거 [1], [3]", PDF).feedback
+    assert "사용자가 보낸 것이 아니라" in fb
+    assert "사용자에게 보이지 않는" in fb
+    assert "언급하지 말고" in fb and "지적해주신" in fb
+    assert "[3]" in fb  # 문제 내용은 그대로 전달
 
 
 def test_output_no_sources_requires_not_found():
