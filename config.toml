@@ -13,6 +13,12 @@ reranker_model = "BAAI/bge-reranker-v2-m3"
 rerank_min_score = 0.1       # 재랭커 점수(0~1)가 이보다 낮은 청크는 버림 (측정: 정답 최저 0.32, 무관한 질문 최고 0.01)
 rerank_max_length = 512      # 재랭커 입력 최대 토큰 수 (256이면 더 빠르지만 순위가 나빠짐)
 
+[bedrock]
+# Bedrock 호출 제한 시간·재시도 (botocore 기본 읽기 제한 60초는 긴 답변 생성에 짧음)
+read_timeout = 300     # 응답을 기다리는 최대 초
+connect_timeout = 10
+max_attempts = 3       # 시간 초과·스로틀링 시 재시도 포함 총 시도 횟수 (adaptive)
+
 [agent]
 model_call_limit = 10
 tool_call_limit = 8

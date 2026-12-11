@@ -50,6 +50,9 @@ class Settings:
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
     rerank_min_score: float = 0.1  # 재랭커 점수(0~1)가 이보다 낮은 청크는 버림
     rerank_max_length: int = 512  # 재랭커 입력(질문+청크) 최대 토큰 수. 짧을수록 빠름
+    bedrock_read_timeout: int = 300  # 초. botocore 기본 60초는 긴 답변에 짧음
+    bedrock_connect_timeout: int = 10
+    bedrock_max_attempts: int = 3
     model_call_limit: int = 10
     tool_call_limit: int = 8
     output_guard_retries: int = 1
@@ -128,6 +131,7 @@ def load_settings(
     web = toml.get("web", {})
     code = toml.get("code", {})
     guard = toml.get("guard", {})
+    bedrock = toml.get("bedrock", {})
 
     code_root_raw = _env("CODE_ROOT")
 
@@ -152,6 +156,9 @@ def load_settings(
         reranker_model=str(rag.get("reranker_model", "BAAI/bge-reranker-v2-m3")),
         rerank_min_score=float(rag.get("rerank_min_score", 0.1)),
         rerank_max_length=int(rag.get("rerank_max_length", 512)),
+        bedrock_read_timeout=int(bedrock.get("read_timeout", 300)),
+        bedrock_connect_timeout=int(bedrock.get("connect_timeout", 10)),
+        bedrock_max_attempts=int(bedrock.get("max_attempts", 3)),
         model_call_limit=int(agent.get("model_call_limit", 10)),
         tool_call_limit=int(agent.get("tool_call_limit", 8)),
         output_guard_retries=int(agent.get("output_guard_retries", 1)),

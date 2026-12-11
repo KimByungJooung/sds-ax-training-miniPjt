@@ -56,3 +56,19 @@ def test_missing_model_id_raises():
 )
 def test_explain_error(message, expected):
     assert expected in explain_error(RuntimeError(message))
+
+
+def test_models_use_extended_timeout_and_retries():
+    """botocore 기본 읽기 제한(60초)으로 긴 답변이 ReadTimeoutError로 끊기지 않게 한다."""
+    s = make_settings(bedrock_read_timeout=123, bedrock_connect_timeout=7, bedrock_max_attempts=4)
+    for model in (get_chat_model(s), get_guard_model(s)):
+        cfg = model.client.meta.config
+        assert cfg.read_timeout == 123 and cfg.connect_timeout == 7
+        assert cfg.retries["total_max_attempts"] == 4 and cfg.retries["mode"] == "adaptive"
+
+
+def test_explain_read_timeout():
+    from botocore.exceptions import ReadTimeoutError
+
+    msg = explain_error(ReadTimeoutError(endpoint_url="https://bedrock-runtime.us-east-1.amazonaws.com/x"))
+    assert "제한 시간" in msg and "read_timeout" in msg

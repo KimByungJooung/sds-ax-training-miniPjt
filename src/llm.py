@@ -9,15 +9,29 @@ from __future__ import annotations
 import sys
 import time
 
+from botocore.config import Config
 from langchain_aws import ChatBedrockConverse
 
 from src.config import ConfigError, Settings, load_settings
+
+
+def client_config(settings: Settings) -> Config:
+    """Bedrock 클라이언트 제한 시간·재시도 (config.toml [bedrock]).
+
+    botocore 기본 읽기 제한(60초)은 긴 답변을 한 번에 생성할 때 ReadTimeoutError가 날 수 있어 늘린다.
+    """
+    return Config(
+        read_timeout=settings.bedrock_read_timeout,
+        connect_timeout=settings.bedrock_connect_timeout,
+        retries={"total_max_attempts": settings.bedrock_max_attempts, "mode": "adaptive"},  # 첫 시도 포함
+    )
 
 
 def get_chat_model(settings: Settings | None = None, **kwargs) -> ChatBedrockConverse:
     """답변용 모델."""
     settings = settings or load_settings()
     settings.require_bedrock()
+    kwargs.setdefault("config", client_config(settings))
     return ChatBedrockConverse(
         model=settings.bedrock_model_id,
         region_name=settings.aws_region,
@@ -30,6 +44,7 @@ def get_guard_model(settings: Settings | None = None, **kwargs) -> ChatBedrockCo
     settings = settings or load_settings()
     settings.require_bedrock()
     kwargs.setdefault("temperature", 0)
+    kwargs.setdefault("config", client_config(settings))
     return ChatBedrockConverse(
         model=settings.bedrock_guard_model_id,
         region_name=settings.aws_region,
@@ -54,6 +69,11 @@ def explain_error(exc: Exception) -> str:
     for code, hint in _ERROR_HINTS.items():
         if code in text:
             return f"{code} - {hint}"
+    if "ReadTimeout" in text or "ConnectTimeout" in text or "EndpointConnectionError" in text:
+        return (
+            f"{type(exc).__name__} - Bedrock 응답이 제한 시간 안에 오지 않았습니다. 잠시 후 다시 시도하고, "
+            "자주 나면 config.toml [bedrock] read_timeout을 늘리거나 네트워크(프록시·VPN)를 확인하세요."
+        )
     if "NoCredentials" in text or "Unable to locate credentials" in text:
         return "AWS 자격 증명을 찾지 못했습니다. .env의 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY를 확인하세요."
     return f"알 수 없는 오류 ({type(exc).__name__}). 메시지를 확인하세요."

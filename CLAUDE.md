@@ -127,6 +127,7 @@ rich  python-dotenv  pytest  pytest-asyncio
   - `model_call_limit`: 기본 10
   - `tool_call_limit`: 기본 8
   - `output_guard_retries`: 기본 1
+  - `[bedrock] read_timeout`(기본 300초), `connect_timeout`(10초), `max_attempts`(3, adaptive): botocore 기본 읽기 제한 60초는 긴 답변 생성에 짧아 늘림
 - **키가 없을 때의 동작**:
   - Langfuse 키가 없으면 추적만 끄고 앱은 동작합니다.
   - Tavily 키가 없으면 그래프의 `ask_web` 단계를 건너뛰고(답변 후 묻지 않음), 시작 화면에 "웹 검색 사용 불가(키 없음)"를 표시합니다.
@@ -134,6 +135,7 @@ rich  python-dotenv  pytest  pytest-asyncio
 ### 5.1.1 `llm.py` (Bedrock 연결)
 - `get_chat_model()`: `ChatBedrockConverse(model=BEDROCK_MODEL_ID, region_name=AWS_DEFAULT_REGION)`
 - `get_guard_model()`: 같은 방식으로 `BEDROCK_GUARD_MODEL_ID`를 사용하고 `temperature=0`으로 둡니다.
+- 두 모델 모두 `config=client_config(settings)`(botocore `Config`: 읽기·연결 제한 시간, adaptive 재시도)를 넘깁니다. 시간 초과는 `explain_error`가 한국어로 안내합니다.
 - 모델 생성은 이 모듈에서만 합니다. 다른 모듈은 `llm.py`의 함수만 호출해서, 접속 방식이 바뀌어도 이 파일만 고치면 되게 합니다.
 - `python -m src.llm`으로 간단한 질문 1건을 보내 접속을 확인합니다. 실패하면 원인을 한국어로 안내합니다(권한 없음, 모델 접근 미허용, 잘못된 모델 ID, 리전 불일치).
 - AWS 키는 boto3 기본 자격 증명 체인(환경변수)으로 읽고, 로그나 트레이스에 출력하지 않습니다.
